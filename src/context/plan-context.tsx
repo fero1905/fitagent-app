@@ -15,11 +15,13 @@ type PlanContextValue = {
 };
 const PlanContext = createContext<PlanContextValue | null>(null);
 
-export function PlanProvider({ children }: { children: ReactNode }) {
-  const [service] = useState(() => new PlanService(apiClient, profileService));
-  const [workouts] = useState(() => new WorkoutService(apiClient, profileService));
+export function PlanProvider({ children, version = 0 }: { children: ReactNode; version?: number }) {
+  // A new profile gets new services (no shared catalog or pending requests) and no old messages.
+  const { service, workouts } = useMemo(() => ({ version, service: new PlanService(apiClient, profileService),
+    workouts: new WorkoutService(apiClient, profileService) }), [version]);
   const [generating, setGenerating] = useState(false);
-  const [generationError, setGenerationError] = useState<unknown>(null);
+  const [failure, setFailure] = useState<{ version: number; error: unknown } | null>(null);
+  const generationError = failure?.version === version ? failure.error : null;
   const [persistenceWarning, setPersistenceWarning] = useState<string | null>(null);
   const active = useRef(true);
   const busy = useRef(false);
@@ -28,20 +30,20 @@ export function PlanProvider({ children }: { children: ReactNode }) {
     if (busy.current) return null;
     busy.current = true;
     setGenerating(true);
-    setGenerationError(null);
+    setFailure(null);
     try {
       const result = await service.generate(mode);
       if (!active.current) return null;
       setPersistenceWarning(result.referenceSaved ? null : result.plan.id);
       return result.plan;
     } catch (error) {
-      if (active.current) setGenerationError(error);
+      if (active.current) setFailure({ version, error });
       return null;
     } finally {
       busy.current = false;
       if (active.current) setGenerating(false);
     }
-  }, [service]);
+  }, [service, version]);
   const value = useMemo(() => ({ service, workouts, generating, generationError, persistenceWarning, generate }),
     [service, workouts, generating, generationError, persistenceWarning, generate]);
   return <PlanContext value={value}>{children}</PlanContext>;

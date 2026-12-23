@@ -30,6 +30,9 @@ export function profileFromDTO(value: unknown): ProfileForm {
     weightKg: String(dto.weightKg), notes: dto.notes, days: [...dto.days],
     additionalGoals: [...dto.additionalGoals], equipment: [...dto.equipment],
     goal: dto.goal, level: dto.level, location: dto.location, durationMinutes: dto.durationMinutes,
+    // Older servers do not send these two answers.
+    injuryAreas: Array.isArray(dto.injuryAreas) ? [...dto.injuryAreas] : [],
+    healthConditions: Array.isArray(dto.healthConditions) ? [...dto.healthConditions] : [],
   } as ProfileForm;
   if (Object.keys(validateProfile(form)).length > 0) throw new Error('Invalid profile response');
   return form;

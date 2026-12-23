@@ -10,6 +10,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from .errors import APIError
+from .exercises import infer_note_health_conditions
 from .models import PlanState, PlanVersion, Profile, WorkoutFeedbackRecord, WorkoutPlanRecord
 from .plan_versions import ensure_plan_state
 from .plans import WEEKDAYS, WorkoutPlan, validate_workout_plan
@@ -143,6 +144,9 @@ def revise_plan(db: Session, owner: str, plan_id: str, catalog, client, timeout_
     if profile_row is None:
         raise APIError(404, "profile_not_found", "Save a profile first.")
     profile = ProfileInput.model_validate(profile_row.payload)
+    if profile.health_conditions or infer_note_health_conditions(profile.notes):
+        raise APIError(422, "medical_clearance_required",
+                       "A plan is not changed for this health condition without a doctor's advice.")
     constraints = planning_context(profile, old.avoid_movement_tags)
     version = db.get(PlanVersion, plan_id)
     if version is None:
@@ -208,7 +212,7 @@ def revise_plan(db: Session, owner: str, plan_id: str, catalog, client, timeout_
             return keep("agent_keep")
         if not live["revision_signal"]:
             return keep("no_revision_signal")
-        new = decision.plan
+        new = decision.plan.model_copy(update={"protected_areas": old.protected_areas})
         # Separate final gate, even though the agent already ran its validator tool.
         checked = validate_workout_plan(new, profile, catalog, avoid_movement_tags=old.avoid_movement_tags)
         logger.info("revision_final_validation valid=%s", checked.valid)

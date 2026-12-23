@@ -3,8 +3,10 @@
 import hashlib
 import json
 import logging
+import math
+import random
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from time import monotonic
 from typing import Callable, Literal
@@ -13,10 +15,12 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .errors import APIError
-from .exercises import Exercise, MuscleGroup, search_exercises
+from .exercises import (Exercise, MuscleGroup, _goal_score, area_movement_tags, infer_note_movement_tags,
+                        infer_note_preferences, search_exercises)
 from .groq_client import GroqClient
 from .plans import (PlanGenerationError, PlanIssue, PlanValidationResult, WorkoutPlan,
-                    create_workout_schedule, validate_workout_plan)
+                    create_workout_schedule, validate_workout_plan, PlannedExercise, WorkoutDay,
+                    WARMUP_SECONDS, COOLDOWN_SECONDS, WEEKDAYS, _estimated_seconds, _movement_seconds)
 from .schemas import ProfileInput
 
 PROMPT_VERSION = "workout-agent-v2"
@@ -163,10 +167,31 @@ def plan_summary(plan: WorkoutPlan) -> dict:
 
 
 def planning_context(profile: ProfileInput, avoided: list[str]) -> dict:
-    # Deliberate allowlist. No name, DOB, measurements, notes or bearer/session ID.
+    # Include the user's requested planning note, but never identity/session data.
+    note_tags = infer_note_movement_tags(profile.notes)
+    effective_avoids = list(dict.fromkeys([*avoided, *note_tags, *area_movement_tags(profile.injury_areas)]))
     return {"goal": profile.goal, "level": profile.level, "days": profile.days,
             "duration_minutes": profile.duration_minutes, "location": profile.location,
-            "equipment": profile.equipment, "avoid_movement_tags": avoided}
+            "equipment": profile.equipment, "personal_note": profile.notes,
+            "avoid_movement_tags": effective_avoids}
+
+
+def model_context(profile: ProfileInput, avoided: list[str]) -> dict:
+    """What the model may see: no name, birth date, note text or session data.
+
+    planning_context() above stays unchanged because it is the stored version
+    snapshot that revisions compare against.
+    """
+    born, today = profile.birth_date, date.today()
+    effective = list(dict.fromkeys([*avoided, *infer_note_movement_tags(profile.notes),
+                                    *area_movement_tags(profile.injury_areas)]))
+    return {"goal": profile.goal, "additional_goals": profile.additional_goals,
+            "age_years": today.year - born.year - ((today.month, today.day) < (born.month, born.day)),
+            "height_cm": profile.height_cm, "weight_kg": profile.weight_kg, "level": profile.level,
+            "days": profile.days, "duration_minutes": profile.duration_minutes,
+            "location": profile.location, "equipment": profile.equipment,
+            **infer_note_preferences(profile.notes),
+            "avoid_movement_tags": effective}
 
 
 def _failure(code: str, status: int = 502) -> APIError:
@@ -189,7 +214,7 @@ def generate_agent_plan(profile: ProfileInput, catalog: tuple[Exercise, ...], *,
         candidate_limit = getattr(getattr(client, "settings", None), "groq_candidate_limit", 12)
     if type(candidate_limit) is not int or not 3 <= candidate_limit <= 50:
         raise ValueError("candidate_limit must be between 3 and 50")
-    context = {"planning_data": planning_context(profile, avoid_movement_tags)}
+    context = {"planning_data": model_context(profile, avoid_movement_tags)}
     if revision:
         context["current_plan_summary"] = plan_summary(revision.current_plan)
     messages = [
@@ -389,3 +414,197 @@ def generate_agent_plan(profile: ProfileInput, catalog: tuple[Exercise, ...], *,
             "required_tools_remaining": sorted(remaining_tools),
         })})
     raise _failure("agent_model_limit")
+
+
+# ---------------------------------------------------------------------------
+# Weekly generation: one model request. The server searches before it and
+# validates after it, so neither step costs another rate-limited model call.
+# ---------------------------------------------------------------------------
+
+GENERATION_PROMPT_VERSION = "workout-agent-v4"
+GENERATION_PROMPT_PATH = PROMPT_PATH.with_name("workout_agent_v4.txt")
+MAX_DISTINCT_SESSIONS = 3  # Longer weeks rotate A/B/C; keeps output inside the limit.
+_SHAPE = {15: (3, 2), 30: (4, 3), 45: (5, 3), 60: (6, 4)}  # minutes: exercises, sets
+
+
+class Lenient(BaseModel):
+    model_config = ConfigDict(extra="ignore", strict=True)
+
+
+class SessionExercise(Lenient):
+    id: str = Field(max_length=80)
+    sets: int = Field(ge=1, le=6)
+    amount: int = Field(ge=1, le=600, description="Repetitions for strength; seconds for cardio/mobility.")
+    rest: int = Field(ge=0, le=300, description="Rest seconds.")
+
+
+class Session(Lenient):
+    focus: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
+    exercises: list[SessionExercise] = Field(min_length=3, max_length=6)
+
+
+class WeeklyProgram(Lenient):
+    sessions: list[Session] = Field(min_length=1, max_length=MAX_DISTINCT_SESSIONS)
+    ai_summary: str = Field(min_length=1)
+    personalization_reasons: list[str] = Field(min_length=1, max_length=8)
+
+
+def weekly_tool(candidate_ids: list[str], sessions: int) -> list[dict]:
+    parameters = WeeklyProgram.model_json_schema()
+    parameters["$defs"]["SessionExercise"]["properties"]["id"]["enum"] = candidate_ids
+    parameters["properties"]["sessions"].update(minItems=sessions, maxItems=sessions)
+    return [{"type": "function", "function": {
+        "name": "create_workout_schedule",
+        "description": "Submit the weekly program. The server validates every exercise.",
+        "parameters": parameters}}]
+
+
+def select_candidates(eligible: list[Exercise], preferences: dict, goal: str,
+                      limit: int, seed: int) -> list[Exercise]:
+    """Vary ties between runs and give stated preferences two thirds of the slots."""
+    pool = list(eligible)
+    random.Random(seed).shuffle(pool)
+    pool.sort(key=lambda item: -_goal_score(item, goal))
+    muscles = set(preferences["preferred_muscle_groups"])
+    types = set(preferences["preferred_exercise_types"])
+    wanted = [item for item in pool if muscles & set(item.muscle_groups)
+              or (not muscles and item.exercise_type in types)]
+    chosen = diverse_candidates(wanted, math.ceil(limit * 2 / 3))
+    return chosen + diverse_candidates([item for item in pool if item not in chosen], limit - len(chosen))
+
+
+def _fit_duration(exercises: list[PlannedExercise], minutes: int) -> list[PlannedExercise]:
+    """Only ever reduces workload: sets, then trailing exercises, then reps/seconds."""
+    while exercises and _estimated_seconds(exercises) > minutes * 60:
+        widest = max(exercises, key=lambda item: item.sets)
+        if widest.sets > 2:
+            widest.sets -= 1
+        elif len(exercises) > 3:
+            exercises.pop()
+        elif widest.sets > 1:
+            widest.sets -= 1
+        elif _movement_seconds(longest := max(exercises, key=_movement_seconds)) > 30:
+            if longest.repetitions is not None:
+                longest.repetitions -= 1
+            else:
+                longest.duration_seconds -= 1
+        else:
+            break  # The validator rejects what cannot be fitted.
+    return exercises
+
+
+def _build_plan(program: WeeklyProgram, profile: ProfileInput, allowed: dict[str, Exercise],
+                avoided: list[str]) -> tuple[WorkoutPlan | None, list[str]]:
+    errors = []
+    for session in program.sessions:
+        ids = [item.id for item in session.exercises]
+        if not set(ids) <= set(allowed):
+            errors.append("unknown_exercise")
+        if len(ids) != len(set(ids)):
+            errors.append("duplicate_exercise")
+    if errors:
+        return None, sorted(set(errors))
+    days = []
+    for index, name in enumerate(day for day in WEEKDAYS if day in profile.days):
+        session = program.sessions[index % len(program.sessions)]
+        exercises = []
+        for order, item in enumerate(session.exercises, 1):
+            timed = allowed[item.id].exercise_type != "strength"
+            exercises.append(PlannedExercise(
+                exercise_id=item.id, order=order, sets=item.sets, rest_seconds=item.rest,
+                repetitions=None if timed else min(item.amount, 100),
+                duration_seconds=max(item.amount, 5) if timed else None))
+        exercises = _fit_duration(exercises, profile.duration_minutes)
+        days.append(WorkoutDay(day=name, focus=session.focus[:100], reason=session.reason[:300],
+                               warmup_seconds=WARMUP_SECONDS, cooldown_seconds=COOLDOWN_SECONDS,
+                               exercises=exercises, estimated_total_seconds=_estimated_seconds(exercises)))
+    return WorkoutPlan(id=str(uuid4()), created_at=datetime.now(timezone.utc), goal=profile.goal,
+                       generated_by="llm_agent", avoid_movement_tags=list(avoided),
+                       ai_summary=program.ai_summary[:500],
+                       personalization_reasons=[x[:200] for x in program.personalization_reasons],
+                       days=days), []
+
+
+def generate_weekly_plan(profile: ProfileInput, catalog: tuple[Exercise, ...], *,
+                         avoid_movement_tags: list[str], client: GroqClient,
+                         timeout_seconds: float) -> WorkoutPlan:
+    started = monotonic()
+    logger.info("agent_start prompt=%s", GENERATION_PROMPT_VERSION)
+    context = {**model_context(profile, avoid_movement_tags),
+               "variation_hint": random.randint(1, 10_000)}
+    avoided = context["avoid_movement_tags"]
+    eligible = search_exercises(catalog, location=profile.location, level=profile.level,
+                                equipment=profile.equipment, goal=profile.goal,
+                                avoid_movement_tags=avoided, limit=None)
+    if len(eligible) < 3:
+        raise _failure("insufficient_exercises", 422)
+    limit = getattr(getattr(client, "settings", None), "groq_candidate_limit", 12)
+    candidates = select_candidates(eligible, context, profile.goal, limit, context["variation_hint"])
+    allowed = {item.id: item for item in candidates}
+    logger.info("agent_tool_executed name=search_exercises eligible=%d sent=%d", len(eligible), len(candidates))
+    sessions = min(MAX_DISTINCT_SESSIONS, len(profile.days))
+    count, sets = _SHAPE[profile.duration_minutes]
+    request = {"planning_data": context, "sessions_required": sessions,
+               "suggested_exercises_per_session": min(count, len(candidates)), "suggested_sets": sets,
+               "candidates": [{"id": item.id, "muscles": list(item.muscle_groups),
+                               "type": item.exercise_type} for item in candidates]}
+    base = [{"role": "system", "content": GENERATION_PROMPT_PATH.read_text(encoding="utf-8")},
+            {"role": "user", "content": compact_json(request)}]
+    tools = weekly_tool(list(allowed), sessions)
+    messages = base
+    preferred = set(context["preferred_muscle_groups"])
+    preferred_pool = sum(bool(preferred & set(item.muscle_groups)) for item in candidates)
+
+    for attempt in range(1, MAX_PLAN_ATTEMPTS + 1):
+        remaining = MAX_AGENT_SECONDS - (monotonic() - started)
+        if remaining <= 0:
+            raise _failure("agent_timeout", 504)
+        logger.info("agent_request call=%d", attempt)
+        try:
+            reply = client.complete(messages=messages, tools=tools, timeout=min(timeout_seconds, remaining))
+        except APIError as exc:
+            repairable = {"groq_tool_use_failed": "invalid_tool_call",
+                          "groq_output_truncated": "output_too_long"}
+            if exc.code not in repairable or attempt == MAX_PLAN_ATTEMPTS:
+                raise
+            errors = [repairable[exc.code]]
+        else:
+            calls = reply.get("tool_calls") if isinstance(reply, dict) else None
+            try:
+                call = ToolCall.model_validate(calls[0])
+                if len(calls) != 1 or call.function.name != "create_workout_schedule":
+                    raise ValueError
+                arguments = json.loads(call.function.arguments)
+                if not isinstance(arguments, dict):
+                    raise ValueError
+            except (ValueError, TypeError, KeyError, IndexError):
+                raise _failure("agent_invalid_tool_request") from None
+            plan, errors = None, ["invalid_arguments"]
+            try:
+                program = WeeklyProgram.model_validate(arguments)
+                if len(program.sessions) != sessions:
+                    errors = ["wrong_session_count"]
+                else:
+                    plan, errors = _build_plan(program, profile, allowed, avoided)
+            except ValidationError:
+                pass
+            if plan is not None:
+                checked = validate_workout_plan(plan, profile, catalog, avoid_movement_tags=avoided)
+                errors = sorted({issue.code for issue in checked.errors})[:8]
+                underused = preferred_pool and any(
+                    sum(bool(preferred & set(allowed[item.exercise_id].muscle_groups)) for item in day.exercises)
+                    < min(math.ceil(len(day.exercises) / 2), preferred_pool) for day in plan.days)
+                # A preference earns one repair; it never blocks a safe plan.
+                if checked.valid and underused and attempt == 1:
+                    errors = ["preferred_muscles_underused"]
+        logger.info("agent_validation valid=%s attempt=%d errors=%s", not errors, attempt, ",".join(errors))
+        if not errors:
+            logger.info("agent_complete models=%d prompt=%s", attempt, GENERATION_PROMPT_VERSION)
+            return plan
+        instruction = "Call the tool again with these fixed."
+        if errors == ["output_too_long"]:
+            instruction = "Call the tool again with one exercise less per session (minimum 3) and shorter texts."
+        messages = [*base, {"role": "user", "content": compact_json(
+            {"previous_submission_rejected": errors, "instruction": instruction})}]
+    raise _failure("agent_attempt_limit", 422)

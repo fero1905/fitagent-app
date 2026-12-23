@@ -1,4 +1,4 @@
-"""Small Groq Chat Completions HTTP adapter. No automatic retries or body logging."""
+"""Groq Chat Completions HTTP adapter: bounded retries, no body logging."""
 
 import json
 import logging
@@ -6,7 +6,7 @@ import math
 import re
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from time import monotonic
+from time import monotonic, sleep
 
 import httpx
 from fastapi import Request
@@ -17,6 +17,10 @@ from .errors import APIError
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 MAX_RESPONSE_BYTES = 256_000
 MAX_ERROR_BYTES = 16_384
+# All attempts and waits of one API request must fit inside this window, which
+# stays below the mobile client's 130 second timeout.
+RETRY_WINDOW_SECONDS = 105
+PER_MINUTE = ("tpm", "rpm", "itpm", "otpm")
 logger = logging.getLogger("fitagent.agent")
 
 
@@ -29,7 +33,7 @@ def _limit_type(body: object) -> tuple[str, str]:
     error = body.get("error") if isinstance(body, dict) else None
     if not isinstance(error, dict):
         return "unknown", "unknown"
-    allowed = {"tpm": "tpm", "tokens_per_minute": "tpm", "rpm": "rpm", "requests_per_minute": "rpm",
+    allowed = {"itpm": "itpm", "otpm": "otpm", "tpm": "tpm", "tokens_per_minute": "tpm", "rpm": "rpm", "requests_per_minute": "rpm",
                "tpd": "tpd", "tokens_per_day": "tpd", "rpd": "rpd", "requests_per_day": "rpd"}
     for field in ("limit_type", "type", "code"):
         value = error.get(field)
@@ -38,6 +42,13 @@ def _limit_type(body: object) -> tuple[str, str]:
     message = error.get("message")
     if not isinstance(message, str) or len(message) > 8192:
         return "unknown", "unknown"
+    # "output tokens per minute" also contains "tokens per minute": classify the
+    # directional limits first and remove them before looking for combined TPM.
+    directional = {"otpm": r"\boutput tokens? per minute\b|\bOTPM\b",
+                   "itpm": r"\binput tokens? per minute\b|\bITPM\b"}
+    for kind, pattern in directional.items():
+        if re.search(pattern, message, re.IGNORECASE):
+            return kind, "provider_message"
     patterns = {"tpm": r"\bTPM\b|\btokens? per minute\b", "rpm": r"\bRPM\b|\brequests? per minute\b",
                 "tpd": r"\bTPD\b|\btokens? per day\b", "rpd": r"\bRPD\b|\brequests? per day\b"}
     found = [kind for kind, pattern in patterns.items() if re.search(pattern, message, re.IGNORECASE)]
@@ -121,7 +132,17 @@ def failed_generation_diagnosis(body: object, tools: list[dict]) -> tuple[str, s
         return "unknown", "unknown"
 
 
-def log_http_error(response: httpx.Response, deadline: float, *, tools: list[dict]) -> None:
+def _quota_numbers(message: object) -> dict[str, int | None]:
+    """Extract only the integers Groq reports; never the surrounding text."""
+    result: dict[str, int | None] = {}
+    for name in ("limit", "used", "requested"):
+        match = (re.search(rf"\b{name}:? (\d[\d,]{{0,14}})", message, re.IGNORECASE)
+                 if isinstance(message, str) and len(message) <= 8192 else None)
+        result[name] = int(match.group(1).replace(",", "")) if match else None
+    return result
+
+
+def log_http_error(response: httpx.Response, deadline: float, *, tools: list[dict]) -> dict:
     body = None
     try:
         data = bytearray()
@@ -153,25 +174,99 @@ def log_http_error(response: httpx.Response, deadline: float, *, tools: list[dic
                    _safe_integer(response.headers, "x-ratelimit-remaining-tokens"),
                    _safe_integer(response.headers, "x-ratelimit-limit-requests"),
                    _safe_integer(response.headers, "x-ratelimit-remaining-requests"))
+    message = error.get("message") if isinstance(error, dict) else None
+    numbers = _quota_numbers(message)
+    too_large = (isinstance(message, str) and "request too large" in message.lower()) or (
+        numbers["limit"] is not None and numbers["requested"] is not None
+        and numbers["requested"] > numbers["limit"])
+    logger.warning("groq_quota limit_type=%s limit=%s used=%s requested=%s request_too_large=%s",
+                   kind, numbers["limit"], numbers["used"], numbers["requested"], too_large)
+    return {"kind": kind, "code": provider_code, "retry_after": seconds,
+            "too_large": too_large, **numbers}
 
 
 class GroqClient:
     def __init__(self, settings: Settings):
         self.settings = settings
+        self._deadline: float | None = None  # One instance serves one API request.
+
+    def _payload(self, messages: list[dict], tools: list[dict]) -> dict:
+        budgets = self.settings.completion_budgets()
+        functions = [tool.get("function", {}) for tool in tools]
+        max_tokens = max((budgets.get(item.get("name"), budgets["final"]) for item in functions),
+                         default=budgets["final"])
+        max_tokens = min(max_tokens, self.settings.groq_max_output_tokens)
+        properties = [item.get("parameters", {}).get("properties", {}) for item in functions]
+        if len(functions) == 1 and "sessions" not in properties[0]:
+            # Revision loop stages answer with a few IDs at most. Reserving more
+            # would use up the per-minute output quota across its several calls.
+            max_tokens = min(max_tokens, 384 if "candidate_ids" in properties[0] else 256)
+        payload = {"model": self.settings.groq_model, "messages": messages,
+                   "temperature": 0, "max_completion_tokens": max_tokens}
+        # Reasoning tokens count as output tokens and can exhaust a small budget.
+        if self.settings.groq_model.startswith("qwen/qwen3"):
+            payload["reasoning_effort"] = "none"
+        elif self.settings.groq_model.startswith("openai/gpt-oss"):
+            payload["reasoning_effort"] = "low"
+        if tools:
+            payload.update(tools=tools, tool_choice="auto")
+            if len(functions) == 1 and "sessions" in properties[0]:
+                payload["tool_choice"] = {"type": "function", "function": {"name": functions[0]["name"]}}
+        # With no tools, omit both tools and tool_choice.
+        return payload
 
     def complete(self, *, messages: list[dict], tools: list[dict], timeout: float) -> dict:
         if not self.settings.groq_api_key:
             raise APIError(503, "groq_not_configured", "Groq is not configured on the backend.")
+        if self._deadline is None:
+            self._deadline = monotonic() + RETRY_WINDOW_SECONDS
+        payload = self._payload(messages, tools)
+        retries, shrunk = 0, False
+        while True:
+            status, message, info = self._send(payload, tools, timeout)
+            if status == 200:
+                return message
+            if status in (429, 413):
+                if info["too_large"]:
+                    # Waiting cannot help. Shrink the output reservation once.
+                    fitted = int(info["limit"] * 0.95) if info["kind"] == "otpm" and info["limit"] else 0
+                    if not shrunk and 128 <= fitted < payload["max_completion_tokens"]:
+                        payload["max_completion_tokens"], shrunk = fitted, True
+                        logger.warning("groq_retry reason=output_limit max_completion_tokens=%d", fitted)
+                        continue
+                    raise APIError(502, "groq_request_too_large", "The request exceeds a Groq model limit.")
+                if info["kind"] in ("tpd", "rpd"):
+                    raise APIError(429, "groq_daily_limit", "Groq daily quota reached.")
+                wait = info["retry_after"]
+                if wait is None and info["kind"] in PER_MINUTE:
+                    wait = 2.0 ** (retries + 1)
+                if wait is None or not self._may_retry(retries, wait):
+                    raise APIError(429, "groq_rate_limited", "Groq quota or rate limit reached.",
+                                   retry_after=math.ceil(wait) if wait else 60)
+            elif status in (500, 502, 503) and self._may_retry(retries, 2.0 ** (retries + 1)):
+                wait = 2.0 ** (retries + 1)
+            elif status in (401, 403):
+                raise APIError(503, "groq_auth_failed", "Groq authentication is unavailable.")
+            elif status == 404 or info["code"] == "model_not_found":
+                raise APIError(503, "groq_model_unavailable", "The configured Groq model is unavailable.")
+            elif status in (408, 504):
+                raise APIError(504, "groq_timeout", "Groq request timed out.")
+            elif info["code"] == "tool_use_failed":
+                raise APIError(502, "groq_tool_use_failed", "The model produced an invalid tool call.")
+            else:
+                raise APIError(502, "groq_unavailable", "Groq could not complete the request.")
+            retries += 1
+            logger.warning("groq_retry reason=http_%d attempt=%d wait_seconds=%.1f", status, retries, wait)
+            sleep(wait + 0.25)
+
+    def _may_retry(self, retries: int, wait: float) -> bool:
+        return (retries < self.settings.groq_max_retries
+                and wait <= self.settings.groq_max_retry_wait_seconds
+                and monotonic() + wait + 5 < self._deadline)
+
+    def _send(self, payload: dict, tools: list[dict], timeout: float):
+        max_tokens = payload["max_completion_tokens"]
         deadline = monotonic() + timeout
-        budgets = self.settings.completion_budgets()
-        max_tokens = max((budgets.get(tool.get("function", {}).get("name"), budgets["final"])
-                          for tool in tools), default=budgets["final"])
-        payload = {"model": self.settings.groq_model, "messages": messages,
-                   "temperature": 0, "max_completion_tokens": max_tokens}
-        if tools:
-            payload.update(tools=tools, tool_choice="auto")
-        # With no tools, omit both tools and tool_choice. In particular, never
-        # re-send all schemas just because the history contains tool messages.
         try:
             with httpx.Client(timeout=timeout, follow_redirects=False) as client:
                 with client.stream("POST", GROQ_CHAT_URL, headers={
@@ -179,15 +274,7 @@ class GroqClient:
                 }, json=payload) as response:
                     # Never expose upstream error bodies, headers or exception strings.
                     if response.status_code != 200:
-                        log_http_error(response, deadline, tools=tools)
-                    if response.status_code == 429:
-                        raise APIError(429, "groq_rate_limited", "Groq quota or rate limit reached.")
-                    if response.status_code in (401, 403):
-                        raise APIError(503, "groq_auth_failed", "Groq authentication is unavailable.")
-                    if response.status_code in (408, 504):
-                        raise APIError(504, "groq_timeout", "Groq request timed out.")
-                    if response.status_code != 200:
-                        raise APIError(502, "groq_unavailable", "Groq could not complete the request.")
+                        return response.status_code, None, log_http_error(response, deadline, tools=tools)
                     data = bytearray()
                     for chunk in response.iter_bytes():
                         if monotonic() > deadline:
@@ -199,13 +286,17 @@ class GroqClient:
                     choice = body["choices"][0]
                     if not isinstance(choice, dict):
                         raise ValueError
+                    usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
+                    logger.info("groq_usage prompt_tokens=%s completion_tokens=%s max_completion_tokens=%d",
+                                *(usage.get(k) if type(usage.get(k)) is int else None
+                                  for k in ("prompt_tokens", "completion_tokens")), max_tokens)
                     if choice.get("finish_reason") == "length":
                         logger.warning("groq_output_truncated max_completion_tokens=%d", max_tokens)
                         raise APIError(502, "groq_output_truncated", "Groq output reached its token limit.")
                     message = choice["message"]
                     if not isinstance(message, dict):
                         raise ValueError
-                    return message
+                    return 200, message, None
         except httpx.TimeoutException:
             raise APIError(504, "groq_timeout", "Groq request timed out.") from None
         except httpx.HTTPError:

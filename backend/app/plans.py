@@ -43,6 +43,8 @@ class PlannedExercise(PlanModel):
 
 class WorkoutDay(PlanModel):
     day: str
+    focus: str | None = Field(default=None, max_length=100)
+    reason: str | None = Field(default=None, max_length=300)
     warmup_seconds: int = Field(strict=True)
     cooldown_seconds: int = Field(strict=True)
     exercises: list[PlannedExercise]
@@ -55,6 +57,9 @@ class WorkoutPlan(PlanModel):
     goal: Goal
     generated_by: Literal["rule_based", "llm_agent"]
     avoid_movement_tags: list[MovementTag] = Field(default_factory=list)
+    ai_summary: str | None = Field(default=None, max_length=500)
+    personalization_reasons: list[str] = Field(default_factory=list, max_length=8)
+    protected_areas: list[str] = Field(default_factory=list, max_length=8)
     days: list[WorkoutDay]
 
 
@@ -111,7 +116,7 @@ def create_workout_schedule(
     avoided = avoid_movement_tags or []
     candidates = search_exercises(catalog, location=profile.location, level=profile.level,
                                   equipment=profile.equipment, avoid_movement_tags=avoided,
-                                  goal=profile.goal, limit=50)
+                                  goal=profile.goal, limit=None)
     if len(candidates) < 3:
         raise PlanGenerationError("insufficient_exercises")
 

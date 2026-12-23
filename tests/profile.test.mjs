@@ -8,7 +8,7 @@ import { english } from '../src/i18n/translations.ts';
 
 const form = { name: 'Demo Kullanıcı', birthDate: '15.04.1990', heightCm: '175,5', weightKg: '72.5',
   goal: 'general_fitness', additionalGoals: ['endurance'], level: 'beginner', days: ['mon', 'wed'],
-  durationMinutes: 30, location: 'home', equipment: ['none'], notes: 'Synthetic note.' };
+  durationMinutes: 30, location: 'home', equipment: ['none'], notes: 'Synthetic note.', injuryAreas: [], healthConditions: [] };
 const token = 'a'.repeat(43);
 const record = { baseUrl: 'http://localhost:8000', accessToken: token, expiresAt: '2099-01-01T00:00:00Z' };
 const response = (data, status = 200) => new Response(JSON.stringify(data), { status });

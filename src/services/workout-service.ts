@@ -24,7 +24,8 @@ const isoDate = (value: unknown): value is string => typeof value === 'string' &
 export function readFeedback(value: unknown): WorkoutFeedback {
   if (!record(value) || !['completed', 'skipped'].includes(String(value.status)) ||
       !(value.difficulty === null || (Number.isInteger(value.difficulty) && Number(value.difficulty) >= 1 && Number(value.difficulty) <= 5)) ||
-      typeof value.pain_reported !== 'boolean' || typeof value.note !== 'string' || value.note.length > 500 ||
+      typeof value.pain_reported !== 'boolean' ||
+      !(value.pain_areas === undefined || (Array.isArray(value.pain_areas) && value.pain_areas.every(x => typeof x === 'string'))) || typeof value.note !== 'string' || value.note.length > 500 ||
       typeof value.workout_id !== 'string' || typeof value.plan_id !== 'string' || !isoDate(value.workout_date) ||
       !WEEKDAYS.some(day => day.id === value.day) || value.workout_id !== `${value.plan_id}:${value.day}:${value.workout_date}` ||
       typeof value.created_at !== 'string' || !Number.isFinite(Date.parse(value.created_at)) ||

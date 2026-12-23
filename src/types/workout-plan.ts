@@ -11,6 +11,8 @@ export type PlannedExercise = {
 };
 export type WorkoutDay = {
   day: Weekday;
+  focus?: string | null;
+  reason?: string | null;
   warmup_seconds: number;
   cooldown_seconds: number;
   estimated_total_seconds: number;
@@ -22,6 +24,9 @@ export type WorkoutPlan = {
   goal: ProfileDTO['goal'];
   generated_by: 'rule_based' | 'llm_agent';
   avoid_movement_tags: string[];
+  ai_summary?: string | null;
+  personalization_reasons?: string[];
+  protected_areas?: string[];
   days: WorkoutDay[];
 };
 export type CatalogExercise = {

@@ -1,0 +1,13 @@
+# Nothing secret or machine specific goes into the image.
+**/.env
+**/.env.*
+**/*.sqlite*
+**/*.db
+**/*.log
+**/.venv
+**/__pycache__
+node_modules
+.expo
+.git
+dist
+*.zip

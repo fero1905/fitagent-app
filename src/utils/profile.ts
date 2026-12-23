@@ -1,5 +1,7 @@
 import { translate, type Language } from '@/i18n/translations';
 import {
+  BODY_AREAS,
+  HEALTH_CONDITIONS,
   EQUIPMENT_OPTIONS,
   DURATIONS,
   GOALS,
@@ -14,6 +16,10 @@ import {
 
 export function weeklyDayCount(days: Weekday[]): number {
   return days.length;
+}
+
+export function toggleItem<T>(items: T[], item: T): T[] {
+  return items.includes(item) ? items.filter(value => value !== item) : [...items, item];
 }
 
 export function toggleDay(days: Weekday[], day: Weekday): Weekday[] {
@@ -123,6 +129,9 @@ export function validateProfile(form: ProfileForm): ProfileErrors {
     errors.equipment = 'Spor salonu tercihini yeniden seçin.';
   }
   if (form.notes.length > 1000) errors.notes = 'Not en fazla 1000 karakter olabilir.';
+
+  if (form.injuryAreas.some(value => !BODY_AREAS.some(item => item.id === value))) errors.injuryAreas = 'Geçersiz bir seçim var.';
+  if (form.healthConditions.some(value => !HEALTH_CONDITIONS.some(item => item.id === value))) errors.healthConditions = 'Geçersiz bir seçim var.';
 
   return errors;
 }

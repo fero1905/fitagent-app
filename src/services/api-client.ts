@@ -1,5 +1,6 @@
 export class ApiError extends Error {
-  constructor(public code: string, public status = 0, public fields: string[] = []) {
+  constructor(public code: string, public status = 0, public fields: string[] = [],
+    public retryAfterSeconds: number | null = null) {
     super(code);
   }
 }
@@ -26,7 +27,8 @@ export class ApiClient {
 
   get url(): string {
     try {
-      const url = new URL(this.baseUrl ?? '');
+      // The deployed web app and its API share one address, so "/api" is enough there.
+      const url = new URL(this.baseUrl ?? '', this.baseUrl?.startsWith('/') ? globalThis.location?.origin : undefined);
       if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error();
       return url.href.replace(/\/$/, '');
     } catch { throw new ApiError('configuration'); }
@@ -52,7 +54,8 @@ export class ApiClient {
       if (!response.ok) {
         const error = data?.error;
         throw new ApiError(typeof error?.code === 'string' ? error.code : 'server_error', response.status,
-          Array.isArray(error?.fields) ? error.fields.map((x: { field?: unknown }) => String(x?.field ?? '').split('.')[0]) : []);
+          Array.isArray(error?.fields) ? error.fields.map((x: { field?: unknown }) => String(x?.field ?? '').split('.')[0]) : [],
+          Number(response.headers?.get('retry-after')) || null);
       }
       return data;
     } catch (error) {

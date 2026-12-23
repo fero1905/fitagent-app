@@ -9,7 +9,7 @@ from sqlalchemy import inspect
 
 from backend.app.config import Settings
 from backend.app.exercises import (
-    CATALOG_PATH, candidate_summaries, load_catalog, search_exercises,
+    CATALOG_PATH, candidate_summaries, infer_note_movement_tags, load_catalog, search_exercises,
 )
 from backend.app.main import create_app
 
@@ -27,7 +27,7 @@ def client(tmp_path):
 
 
 def test_catalog_count_ids_and_bilingual_fields(catalog):
-    assert 40 <= len(catalog) <= 60
+    assert 40 <= len(catalog) <= 100
     assert len({item.id for item in catalog}) == len(catalog)
     assert all(item.name_tr and item.name_en and item.instructions_tr and item.instructions_en for item in catalog)
     assert all(item.muscle_groups and item.locations and item.movement_tags for item in catalog)
@@ -58,9 +58,9 @@ def test_beginner_home_no_equipment_has_broad_muscle_coverage(catalog):
 
 
 def test_equipment_omitted_is_distinct_from_explicit_none_or_gym(catalog):
-    exploratory = search_exercises(catalog, location="home", equipment=None, limit=50)
-    none = search_exercises(catalog, location="home", equipment=["none"], limit=50)
-    gym_marker = search_exercises(catalog, location="gym", equipment=["gym"], limit=50)
+    exploratory = search_exercises(catalog, location="home", equipment=None, limit=None)
+    none = search_exercises(catalog, location="home", equipment=["none"], limit=None)
+    gym_marker = search_exercises(catalog, location="gym", equipment=["gym"], limit=None)
     assert any(item.required_equipment for item in exploratory)
     assert all(not item.required_equipment for item in none + gym_marker)
     assert {item.id for item in none} <= {item.id for item in exploratory}
@@ -188,12 +188,12 @@ def test_http_contract_and_swagger_without_session_or_profile(client):
     assert "/exercises" in openapi["paths"]
     assert not openapi["paths"]["/exercises"]["get"].get("security")
     with client.app.state.database.sessions() as db:
-        assert set(inspect(db.bind).get_table_names()) == {"profiles", "sessions", "workout_plans", "workout_feedback", "plan_state", "plan_versions"}
+        assert set(inspect(db.bind).get_table_names()) == {"profiles", "sessions", "workout_plans", "workout_feedback", "workout_pain_areas", "plan_state", "plan_versions"}
 
 
 def test_http_omitted_equipment_vs_explicit_none_and_gym_marker(client):
-    exploratory = client.get("/exercises", params={"location": "gym", "limit": 50}).json()["items"]
-    marker = client.get("/exercises", params={"location": "gym", "equipment": "gym", "limit": 50}).json()["items"]
+    exploratory = client.get("/exercises", params={"location": "gym", "muscle_groups": "back", "limit": 50}).json()["items"]
+    marker = client.get("/exercises", params={"location": "gym", "muscle_groups": "back", "equipment": "gym", "limit": 50}).json()["items"]
     none = client.get("/exercises", params={"location": "home", "equipment": "none", "limit": 50}).json()["items"]
     assert any(item["required_equipment"] for item in exploratory)
     assert all(not item["required_equipment"] for item in marker + none)
@@ -222,3 +222,17 @@ def test_http_repeated_filters_and_stable_limit(client):
     assert first == second
     assert first["count"] == 3
     assert "dumbbell_bench_press" in {item["id"] for item in first["items"]}
+
+
+def test_personal_note_infers_hard_movement_restrictions():
+    knee = infer_note_movement_tags("Dizimde sakatlık var, zıplamak istemiyorum.")
+    assert {"squat", "lunge", "knee_flexion", "knee_extension", "jump", "step"} <= set(knee)
+    assert infer_note_movement_tags("Sadece sessiz müzik tercih ediyorum.") == []
+    assert {"hip_hinge", "rotation", "brace", "carry"} <= set(infer_note_movement_tags("Belimi zorlamak istemiyorum."))
+
+
+def test_note_restrictions_are_applied_to_exercise_search(catalog):
+    avoided = infer_note_movement_tags("Dizim ağrıyor.")
+    results = search_exercises(catalog, avoid_movement_tags=avoided, limit=50)
+    assert results
+    assert all(not set(avoided).intersection(item.movement_tags) for item in results)

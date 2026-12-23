@@ -5,15 +5,19 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select, update
-from sqlalchemy.dialects.sqlite import insert
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
+from .database import insert_for
 from .auth import utc_now
 from .errors import APIError
-from .models import PlanState, WorkoutFeedbackRecord, WorkoutPlanRecord
+from .models import PlanState, WorkoutFeedbackRecord, WorkoutPainArea, WorkoutPlanRecord
 from .plans import WEEKDAYS, WorkoutPlan
+from .schemas import BodyArea
+
+# A reported pain keeps its area out of new plans for this long.
+PAIN_MEMORY_DAYS = 28
 
 
 class WorkoutModel(BaseModel):
@@ -25,6 +29,12 @@ class FeedbackInput(WorkoutModel):
     difficulty: int | None = Field(default=None, ge=1, le=5, strict=True)
     pain_reported: bool = Field(strict=True)
     note: str = Field(default="", max_length=500)
+    pain_areas: list[BodyArea] = Field(default_factory=list, max_length=8)
+
+    @field_validator("pain_areas")
+    @classmethod
+    def distinct_areas(cls, value: list[str]) -> list[str]:
+        return list(dict.fromkeys(value))
 
 
 class FeedbackResponse(FeedbackInput):
@@ -73,8 +83,9 @@ def owned_plan(db: Session, owner: str, plan_id: str) -> WorkoutPlanRecord:
     return row
 
 
-def feedback_response(row: WorkoutFeedbackRecord) -> FeedbackResponse:
-    return FeedbackResponse(workout_id=row.id, plan_id=row.plan_id, day=row.day, workout_date=row.workout_date,
+def feedback_response(db: Session, row: WorkoutFeedbackRecord) -> FeedbackResponse:
+    pain = db.get(WorkoutPainArea, row.id)
+    return FeedbackResponse(pain_areas=pain.areas if pain else [], workout_id=row.id, plan_id=row.plan_id, day=row.day, workout_date=row.workout_date,
                             status=row.status, difficulty=row.difficulty, pain_reported=row.pain_reported,
                             note=row.note, created_at=row.created_at.replace(tzinfo=timezone.utc),
                             updated_at=row.updated_at.replace(tzinfo=timezone.utc))
@@ -101,7 +112,19 @@ def list_workout_history(db: Session, owner: str, start_date: date, end_date: da
     if plan_id is not None:
         query = query.where(WorkoutFeedbackRecord.plan_id == plan_id)
     rows = db.scalars(query.order_by(WorkoutFeedbackRecord.workout_date.desc(), WorkoutFeedbackRecord.id)).all()
-    return [feedback_response(row) for row in rows]
+    return [feedback_response(db, row) for row in rows]
+
+
+def recent_pain_areas(db: Session, owner: str) -> list[str]:
+    """Body areas this owner reported pain in during the last PAIN_MEMORY_DAYS."""
+    since = datetime.now(timezone.utc).date() - timedelta(days=PAIN_MEMORY_DAYS - 1)
+    rows = db.scalars(
+        select(WorkoutPainArea.areas)
+        .join(WorkoutFeedbackRecord, WorkoutFeedbackRecord.id == WorkoutPainArea.feedback_id)
+        .join(WorkoutPlanRecord, WorkoutPlanRecord.id == WorkoutFeedbackRecord.plan_id)
+        .where(WorkoutPlanRecord.session_hash == owner, WorkoutFeedbackRecord.pain_reported.is_(True),
+               WorkoutFeedbackRecord.workout_date >= since))
+    return sorted({area for areas in rows for area in areas})
 
 
 def save_feedback(db: Session, owner: str, identifier: str, payload: FeedbackInput) -> FeedbackResponse:
@@ -118,17 +141,20 @@ def save_feedback(db: Session, owner: str, identifier: str, payload: FeedbackInp
             monday(workout_date) < monday(row.created_at.date())):
         raise APIError(422, "invalid_workout_date", "The date must match a plan day in its first week or later.")
     now = utc_now()
-    values = payload.model_dump()
-    statement = insert(WorkoutFeedbackRecord).values(
+    values = payload.model_dump(exclude={"pain_areas"})
+    statement = insert_for(db, WorkoutFeedbackRecord).values(
         id=identifier, plan_id=plan_id, day=day, workout_date=workout_date,
         **values, created_at=now, updated_at=now)
     db.execute(statement.on_conflict_do_update(index_elements=[WorkoutFeedbackRecord.id],
                                               set_={**values, "updated_at": now}))
+    db.execute(delete(WorkoutPainArea).where(WorkoutPainArea.feedback_id == identifier))
+    if payload.pain_reported and payload.pain_areas:
+        db.add(WorkoutPainArea(feedback_id=identifier, areas=payload.pain_areas))
     db.execute(update(PlanState).where(PlanState.session_hash == owner)
                .values(feedback_version=PlanState.feedback_version + 1))
     db.commit()
     db.expire_all()
-    return feedback_response(db.get(WorkoutFeedbackRecord, identifier))
+    return feedback_response(db, db.get(WorkoutFeedbackRecord, identifier))
 
 
 def get_progress(db: Session, owner: str, week_start: date, *, plan_id: str | None = None,

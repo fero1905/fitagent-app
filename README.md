@@ -47,7 +47,7 @@ Profilde ek hedefler ve serbest not da saklanır; mevcut planlama araçları ana
 - **Planımı Değerlendir** ile geçmişe göre planı korur veya doğrulanmış yeni sürüm oluşturur. Gerçek farkları ve önceki sürüme erişimi gösterir.
 - TR/EN dil seçimi sağlar. Yeniden açılışta aynı oturumun profili, plan bağlantısı ve sunucudaki geçmişi yüklenir.
 
-Hesap/parola girişi yerine anonim demo oturumu kullanılır. Oturum varsayılan 30 gün geçerlidir; token native uygulamada SecureStore, web'de localStorage içinde saklanır. Backend yalnız token özetini saklar. Tarayıcı verisi silinir, oturum değişir veya sona ererse eski kayıtlara otomatik erişim beklenmemelidir. Cihazlar arası hesap eşitleme yoktur.
+Hesap/parola girişi yerine anonim demo oturumu kullanılır. Aynı cihazda birden fazla profil oluşturulabilir; her profil ayrı bir anonim oturumdur. Oturum varsayılan 365 gün geçerlidir ve kullanıldıkça yenilenir; token native uygulamada SecureStore, web'de localStorage içinde saklanır. Backend yalnız token özetini saklar. Tarayıcı verisi silinir, oturum değişir veya sona ererse eski kayıtlara otomatik erişim beklenmemelidir. Cihazlar arası hesap eşitleme yoktur.
 
 ## 3. Hangi diller ve teknolojiler kullanıldı?
 
@@ -219,7 +219,7 @@ Güncel isteğe bağlı ayarlar `backend/.env.example` ve `backend/app/config.py
 | `GROQ_HISTORY_TOKENS` | `512` | Geçmiş aracı isteği üretirken çıktı bütçesi |
 | `GROQ_FINAL_TOKENS` | `512` | Araçsız final yanıtının bütçesi |
 | `CORS_ORIGINS` | `http://localhost:8081,http://127.0.0.1:8081` | Web arayüzünün izinli adresleri |
-| `SESSION_DAYS` | `30` | Anonim oturumun geçerlilik süresi |
+| `SESSION_DAYS` | `365` | Anonim oturumun geçerlilik süresi |
 | `DATABASE_URL` | `backend/data/fitagent.sqlite3` dosyasına SQLite URL'si | Özel veritabanı konumu; örnek dosyadaki yorumlu satıra bakın |
 
 Çıktı bütçeleri 128–8192 aralığında ayarlanabilir; modelin muhakeme tokenları da bütçeyi tüketebilir. Daha küçük bütçelerin güncel model akışında yeterli olduğu henüz doğrulanmadı. Varsayılan model değiştirilmedi.

@@ -1,16 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Text, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { usePlan } from '@/context/plan-context';
 import { useProfile } from '@/context/profile-context';
 import { useLanguage } from '@/context/language-context';
 import { FitAgentColors as C } from '@/constants/fitagent-theme';
 import { planErrorText } from '@/services/plan-service';
-import { ChoiceCard, FieldError, PrimaryButton } from './ui';
+import { ApiError } from '@/services/api-client';
+import { Chip, FieldError, PrimaryButton } from './ui';
 
-export function PlanActions() {
+export function PlanActions({ hasPlan }: { hasPlan: boolean }) {
   const { t } = useLanguage();
-  const { hasSavedProfile } = useProfile();
+  const { hasSavedProfile, profile, switching } = useProfile();
+  const blocked = profile.healthConditions.length > 0;
   const { generate, generating, generationError } = usePlan();
   const [mode, setMode] = useState<'rule_based' | 'groq'>('rule_based');
   const active = useRef(true);
@@ -19,17 +21,28 @@ export function PlanActions() {
     const plan = await generate(mode);
     if (plan && active.current) router.push({ pathname: '/plan', params: { id: plan.id } });
   };
-  return <View style={{ gap: 12 }}>
-    <Text style={{ color: C.textMuted }}>{t('Plan üretim yöntemi')}</Text>
-    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, backgroundColor: C.background, borderWidth: 1, borderColor: C.border, borderRadius: 22, padding: 8 }}>
-      <ChoiceCard detail={t('Python kurallarıyla, model çağrısı olmadan hazırlanır.')} label={t('Kural tabanlı')} selected={mode === 'rule_based'} onPress={() => { if (!generating) setMode('rule_based'); }} />
-      <ChoiceCard detail={t('Groq araçları kullanır; son plan Python ile doğrulanır.')} label={t('AI ile oluştur')} selected={mode === 'groq'} onPress={() => { if (!generating) setMode('groq'); }} />
+  if (blocked) return <FieldError message={t('Bu durumda uygulama plan oluşturmaz. Egzersize başlamadan önce doktoruna danış.')} />;
+  return <View style={s.root}>
+    <View style={s.choices}>
+      <Chip label="Kural tabanlı" selected={mode === 'rule_based'} onPress={() => { if (!generating) setMode('rule_based'); }} />
+      <Chip label="AI ile oluştur" selected={mode === 'groq'} onPress={() => { if (!generating) setMode('groq'); }} />
     </View>
-    <Text style={{ color: C.textMuted, lineHeight: 20 }}>{t('Yeni plan, sunucuda kayıtlı profilinden oluşturulur. Önceki planın başarısız bir istekte korunur.')}</Text>
+    {generating ? <View style={s.generating} accessibilityLiveRegion="polite">
+      <ActivityIndicator size="small" color={C.mintDark} />
+      <Text style={s.text}>{t('Plan hazırlanıyor…')}</Text>
+    </View> : null}
     {generationError ? <FieldError message={planErrorText(generationError)} /> : null}
-    {generating ? <ActivityIndicator color={C.mintDark} /> : null}
-    <PrimaryButton icon="plus" label={t(generating ? 'Planın hazırlanıyor…' : generationError ? 'Plan oluşturmayı tekrar dene' : 'Planımı Oluştur')}
-      disabled={generating || !hasSavedProfile} onPress={() => { void create(); }} />
-    <PrimaryButton icon="arrow" variant="secondary" label={t('Planımı Gör')} disabled={generating} onPress={() => router.push('/plan')} />
+    {generationError instanceof ApiError && generationError.retryAfterSeconds
+      ? <Text style={s.text}>{t('Yaklaşık {seconds} saniye sonra tekrar dene.', { seconds: generationError.retryAfterSeconds })}</Text> : null}
+    <PrimaryButton variant={hasPlan ? 'secondary' : 'primary'}
+      label={t(generationError ? 'Tekrar dene' : hasPlan ? 'Yeni plan oluştur' : 'Planımı Oluştur')}
+      disabled={generating || switching || !hasSavedProfile} onPress={() => { void create(); }} />
   </View>;
 }
+
+const s = StyleSheet.create({
+  root: { gap: 10 },
+  choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  generating: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  text: { color: C.textMuted, fontSize: 13, lineHeight: 20 },
+});

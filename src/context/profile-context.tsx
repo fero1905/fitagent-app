@@ -3,6 +3,7 @@ import { createContext, use, useCallback, useEffect, useMemo, useRef, useState, 
 import { ApiError } from '@/services/api-client';
 import { profileService } from '@/services/profile-service';
 import { emptyProfile, type ProfileForm } from '@/types/profile';
+import type { SavedProfile } from '@/types/profile-api';
 
 type ProfileContextValue = {
   profile: ProfileForm;
@@ -16,6 +17,11 @@ type ProfileContextValue = {
   reloadProfile: () => Promise<void>;
   saveProfile: () => Promise<boolean>;
   startNewSession: () => Promise<void>;
+  profiles: SavedProfile[];
+  switching: boolean;
+  switchError: unknown;
+  switchProfile: (id: number) => Promise<void>;
+  addProfile: () => Promise<boolean>;
 };
 
 const ProfileContext = createContext<ProfileContextValue | null>(null);
@@ -28,8 +34,15 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
   const [saving, setSaving] = useState(false);
   const [hasSavedProfile, setHasSavedProfile] = useState(false);
   const [sessionVersion, setSessionVersion] = useState(0);
+  const [profiles, setProfiles] = useState<SavedProfile[]>([]);
+  const [switching, setSwitching] = useState(false);
+  const [switchError, setSwitchError] = useState<unknown>(null);
   const loading = useRef<Promise<void> | null>(null);
   const savingNow = useRef(false);
+
+  const refreshProfiles = useCallback(async () => {
+    try { setProfiles(await profileService.listProfiles()); } catch { /* Keep the last list. */ }
+  }, []);
 
   const reloadProfile = useCallback(async () => {
     if (loading.current) return loading.current;
@@ -40,6 +53,7 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
         const restored = await profileService.restore();
         updateProfile(restored ?? { ...emptyProfile });
         setHasSavedProfile(restored !== null);
+        await refreshProfiles();
         setStatus('ready');
       } catch (error) {
         setLoadError(error);
@@ -47,7 +61,7 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
       }
     })();
     try { await loading.current; } finally { loading.current = null; }
-  }, []);
+  }, [refreshProfiles]);
 
   useEffect(() => { void reloadProfile(); }, [reloadProfile]);
 
@@ -66,6 +80,7 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
       const saved = await profileService.save(profile);
       updateProfile(saved);
       setHasSavedProfile(true);
+      await refreshProfiles();
       return true;
     } catch (error) {
       // Keep every form field intact on network, validation, or storage failure.
@@ -75,11 +90,13 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
       savingNow.current = false;
       setSaving(false);
     }
-  }, [profile, status]);
+  }, [profile, status, refreshProfiles]);
 
   const startNewSession = useCallback(async () => {
     try {
-      await profileService.forgetInvalidSession();
+      await profileService.forgetInvalidSession(loadError instanceof ApiError && loadError.status === 401);
+      updateProfile({ ...emptyProfile });
+      await refreshProfiles();
       setSessionVersion(version => version + 1);
       setHasSavedProfile(false);
       setLoadError(null);
@@ -90,11 +107,57 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
       setLoadError(error);
       setSaveError(error);
     }
-  }, []);
+  }, [loadError, refreshProfiles]);
+
+  const switchProfile = useCallback(async (id: number) => {
+    if (savingNow.current) return;
+    savingNow.current = true;
+    setSwitching(true);
+    setSwitchError(null);
+    const previous = profiles.find(item => item.active)?.id;
+    try {
+      await profileService.activate(id);
+      const restored = await profileService.restore();
+      updateProfile(restored ?? { ...emptyProfile });
+      setHasSavedProfile(restored !== null);
+      setSaveError(null);
+      setSessionVersion(version => version + 1);
+    } catch (error) {
+      // Stay on the profile that was open.
+      setSwitchError(error);
+      try {
+        if (previous === undefined) await profileService.startNewProfile();
+        else await profileService.activate(previous);
+      } catch { setLoadError(error); setStatus('error'); }
+    } finally {
+      await refreshProfiles();
+      savingNow.current = false;
+      setSwitching(false);
+    }
+  }, [profiles, refreshProfiles]);
+
+  const addProfile = useCallback(async () => {
+    if (savingNow.current) return false;
+    try {
+      await profileService.startNewProfile();
+    } catch (error) {
+      setSwitchError(error);
+      return false;
+    }
+    updateProfile({ ...emptyProfile });
+    setHasSavedProfile(false);
+    setSaveError(null);
+    setSwitchError(null);
+    setSessionVersion(version => version + 1);
+    await refreshProfiles();
+    return true;
+  }, [refreshProfiles]);
 
   const value = useMemo(() => ({ profile, setProfile, status, loadError, saveError, saving,
-    hasSavedProfile, sessionVersion, reloadProfile, saveProfile, startNewSession }),
-  [profile, setProfile, status, loadError, saveError, saving, hasSavedProfile, sessionVersion, reloadProfile, saveProfile, startNewSession]);
+    hasSavedProfile, sessionVersion, reloadProfile, saveProfile, startNewSession,
+    profiles, switching, switchError, switchProfile, addProfile }),
+  [profile, setProfile, status, loadError, saveError, saving, hasSavedProfile, sessionVersion, reloadProfile, saveProfile, startNewSession,
+    profiles, switching, switchError, switchProfile, addProfile]);
 
   return <ProfileContext value={value}>{children}</ProfileContext>;
 }

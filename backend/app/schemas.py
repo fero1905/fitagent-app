@@ -11,6 +11,10 @@ Weekday = Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 Equipment = Literal["none", "dumbbell", "resistance_band", "mat", "kettlebell", "pull_up_bar", "bench", "jump_rope", "gym"]
 
 
+BodyArea = Literal["knee", "lower_back", "shoulder", "wrist", "ankle", "neck", "elbow", "hip"]
+HealthCondition = Literal["heart", "blood_pressure", "pregnancy"]
+
+
 class APIModel(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, extra="forbid", populate_by_name=False)
 
@@ -28,6 +32,16 @@ class ProfileInput(APIModel):
     location: Literal["home", "gym"]
     equipment: Annotated[list[Equipment], Field(min_length=1, max_length=8)]
     notes: Annotated[str, Field(max_length=1000)] = ""
+    # Optional with defaults so profiles saved before these questions stay valid.
+    injury_areas: Annotated[list[BodyArea], Field(max_length=8)] = []
+    health_conditions: Annotated[list[HealthCondition], Field(max_length=3)] = []
+
+    @field_validator("injury_areas", "health_conditions")
+    @classmethod
+    def distinct_health_answers(cls, value):
+        if len(value) != len(set(value)):
+            raise ValueError("Entries must be distinct")
+        return value
 
     @field_validator("name")
     @classmethod

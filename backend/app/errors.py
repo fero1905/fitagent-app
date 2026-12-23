@@ -6,15 +6,19 @@ from starlette.exceptions import HTTPException
 
 
 class APIError(Exception):
-    def __init__(self, status: int, code: str, message: str, fields: list[dict[str, str]] | None = None):
+    def __init__(self, status: int, code: str, message: str, fields: list[dict[str, str]] | None = None,
+                 retry_after: int | None = None):
         self.status, self.code, self.message = status, code, message
         self.fields = fields or []
+        self.retry_after = retry_after
 
 
 def install_handlers(app):
     @app.exception_handler(APIError)
     async def api_error(_request: Request, error: APIError):
-        headers = {"WWW-Authenticate": "Bearer"} if error.status == 401 else None
+        headers = {"WWW-Authenticate": "Bearer"} if error.status == 401 else {}
+        if error.retry_after is not None:
+            headers["Retry-After"] = str(error.retry_after)
         return JSONResponse(status_code=error.status, headers=headers, content={
             "error": {"code": error.code, "message": error.message, "fields": error.fields}
         })

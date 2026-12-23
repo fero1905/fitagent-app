@@ -16,6 +16,13 @@ from backend.app.main import create_app
 from backend.app.models import WorkoutPlanRecord
 
 
+@pytest.fixture(autouse=True)
+def tool_loop(monkeypatch):
+    """These tests cover the multi-step tool loop, which plan revision still uses.
+    Single-request weekly generation is covered in test_generation.py."""
+    monkeypatch.setattr("backend.app.plan_routes.generate_weekly_plan", workout_agent.generate_agent_plan)
+
+
 @pytest.fixture
 def client(tmp_path):
     with TestClient(create_app(Settings(database_url=f"sqlite:///{tmp_path / 'agent.sqlite3'}"))) as client:
@@ -106,7 +113,8 @@ def test_real_tool_loop_validation_and_sqlite(client, headers, monkeypatch, capl
     for secret in ("Private Name", "1990-04-15", "SECRET NOTES", headers["Authorization"], "PRIVATE REASONING"):
         assert secret not in conversation and secret not in caplog.text
     context = json.loads(fake.requests[0][1]["content"])["planning_data"]
-    assert set(context) == {"goal", "level", "days", "duration_minutes", "location", "equipment", "avoid_movement_tags"}
+    assert set(context) == {"goal", "additional_goals", "age_years", "height_cm", "weight_kg", "level", "days", "duration_minutes", "location", "equipment", "preferred_muscle_groups", "preferred_exercise_types", "avoid_movement_tags"}
+    assert "personal_note" not in context
     assert "agent_tool name=search_exercises" in caplog.text
     assert "agent_validation valid=True attempt=1" in caplog.text
 
@@ -315,7 +323,7 @@ def test_real_http_adapter_contract(monkeypatch):
     body = json.loads(captured[0].content)
     assert body["model"] == "test-model" and body["tool_choice"] == "auto"
     assert "response_format" not in body and "disable_tool_validation" not in body
-    assert body["max_completion_tokens"] == 2048
+    assert body["max_completion_tokens"] == 900
     assert {tool["function"]["name"] for tool in body["tools"]} == set(workout_agent.TOOL_ARGUMENTS)
     assert str(captured[0].url) == "https://api.groq.com/openai/v1/chat/completions"
 

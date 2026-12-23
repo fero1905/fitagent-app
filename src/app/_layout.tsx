@@ -16,7 +16,7 @@ export default function RootLayout() {
 }
 function SessionApp() {
   const { sessionVersion } = useProfile();
-  return <PlanProvider key={sessionVersion}><AppShell /></PlanProvider>;
+  return <PlanProvider version={sessionVersion}><AppShell /></PlanProvider>;
 }
 function AppShell() {
   const { t } = useLanguage();

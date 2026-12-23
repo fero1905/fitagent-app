@@ -45,6 +45,25 @@ export const EQUIPMENT_OPTIONS = [
 
 export type Equipment = (typeof EQUIPMENT_OPTIONS)[number]['id'] | 'gym';
 
+export const BODY_AREAS = [
+  { id: 'knee', label: 'Diz' },
+  { id: 'lower_back', label: 'Bel' },
+  { id: 'shoulder', label: 'Omuz' },
+  { id: 'wrist', label: 'El bileği' },
+  { id: 'ankle', label: 'Ayak bileği' },
+  { id: 'neck', label: 'Boyun' },
+  { id: 'elbow', label: 'Dirsek' },
+  { id: 'hip', label: 'Kalça' },
+] as const;
+export type BodyArea = (typeof BODY_AREAS)[number]['id'];
+
+export const HEALTH_CONDITIONS = [
+  { id: 'heart', label: 'Kalp rahatsızlığı' },
+  { id: 'blood_pressure', label: 'Tansiyon' },
+  { id: 'pregnancy', label: 'Hamilelik' },
+] as const;
+export type HealthCondition = (typeof HEALTH_CONDITIONS)[number]['id'];
+
 export type ProfileForm = {
   name: string;
   birthDate: string;
@@ -58,6 +77,8 @@ export type ProfileForm = {
   durationMinutes: DurationMinutes | null;
   equipment: Equipment[];
   notes: string;
+  injuryAreas: BodyArea[];
+  healthConditions: HealthCondition[];
 };
 
 export type ProfileField = keyof ProfileForm;
@@ -77,4 +98,6 @@ export const emptyProfile: ProfileForm = {
   durationMinutes: null,
   equipment: [],
   notes: '',
+  injuryAreas: [],
+  healthConditions: [],
 };

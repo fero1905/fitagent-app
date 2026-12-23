@@ -58,6 +58,16 @@ class WorkoutFeedbackRecord(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 
+class WorkoutPainArea(Base):
+    """Where it hurt, for a feedback row. Separate so old databases need no migration."""
+
+    __tablename__ = "workout_pain_areas"
+
+    feedback_id: Mapped[str] = mapped_column(
+        ForeignKey("workout_feedback.id", ondelete="CASCADE"), primary_key=True)
+    areas: Mapped[list] = mapped_column(JSON, nullable=False)
+
+
 class PlanState(Base):
     __tablename__ = "plan_state"
 

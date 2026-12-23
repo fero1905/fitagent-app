@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { BODY_AREAS, WEEKDAYS } from '@/types/profile';
+import { Disclosure } from '@/components/fitagent/compact-panels';
 import { FitAgentScreen } from '@/components/fitagent/screen';
 import { Card, FieldError, PrimaryButton } from '@/components/fitagent/ui';
 import { FitAgentColors as C } from '@/constants/fitagent-theme';
@@ -38,28 +40,42 @@ function PlanContent({ planId }: { planId?: string }) {
   }, [service, planId, attempt]);
   const retry = () => { setState({ status: 'loading' }); setAttempt(value => value + 1); };
   const seconds = (value: number) => t('{seconds} sn', { seconds: value });
-  const time = (value: number) => t('{minutes} dk {seconds} sn', { minutes: Math.floor(value / 60), seconds: value % 60 });
+  const time = (value: number) => value % 60
+    ? t('{minutes} dk {seconds} sn', { minutes: Math.floor(value / 60), seconds: value % 60 })
+    : t('{minutes} dk', { minutes: value / 60 });
+  const plan = state.status === 'ready' ? state.value.plan : null;
+  const home = () => router.dismissTo('/');
   return <FitAgentScreen>
     {state.status === 'loading' ? <View style={s.block}>
       <ActivityIndicator color={C.mintDark} /><Text style={s.body} accessibilityLiveRegion="polite">{t('Planın yükleniyor…')}</Text>
     </View> : null}
-    {state.status === 'empty' ? <Card><Text style={s.heading}>{t('Henüz kayıtlı planın yok.')}</Text><Text style={s.body}>{t('Profil özetinden ilk planını oluşturabilirsin.')}</Text></Card> : null}
-    {state.status === 'not_found' ? <Card><Text style={s.heading}>{t('Plan bulunamadı.')}</Text><Text style={s.body}>{t('Bu plan silinmiş veya bu oturuma ait olmayabilir. Yeni plan otomatik oluşturulmadı.')}</Text><PrimaryButton label={t('Tekrar dene')} onPress={retry} /></Card> : null}
+    {state.status === 'empty' ? <><Text style={s.heading}>{t('Henüz kayıtlı planın yok.')}</Text><PrimaryButton label={t('Plan oluştur')} onPress={home} /></> : null}
+    {state.status === 'not_found' ? <Card><Text style={s.heading}>{t('Plan bulunamadı.')}</Text><PrimaryButton label={t('Tekrar dene')} onPress={retry} /><PrimaryButton variant="secondary" label={t('Ana sayfa')} onPress={home} /></Card> : null}
     {state.status === 'error' ? <Card><FieldError message={planErrorText(state.error)} /><PrimaryButton label={t('Tekrar dene')} onPress={retry} /></Card> : null}
-    {state.status === 'ready' ? <>
-      <Card style={s.summary}><Text style={s.heading}>{labelForGoal(state.value.plan.goal, language)}</Text><Text style={s.source}>{t(state.value.plan.generated_by === 'llm_agent' ? 'AI ile oluşturuldu' : 'Kural tabanlı')}</Text>
-        <Text style={s.body}>{t('Oluşturulma tarihi: {date}', { date: new Date(state.value.plan.created_at).toLocaleDateString(language === 'tr' ? 'tr-TR' : 'en-GB') })}</Text>
-        {persistenceWarning === state.value.plan.id ? <FieldError message={t('Plan sunucuda kaydedildi ancak bu cihaz son plan bağlantısını saklayamadı. Bu sayfanın bağlantısını koru.')} /> : null}
-      </Card>
-      <PlanWorkspace key={state.value.plan.id} view={state.value} time={time} seconds={seconds} />
+    {state.status === 'ready' && plan ? <>
+      <View style={s.summaryTop}>
+        <Text style={s.heading}>{labelForGoal(plan.goal, language)}</Text>
+        <Text style={s.meta}>{plan.generated_by === 'llm_agent' ? '✦ FitAgent AI' : t('Kural tabanlı')} · {new Date(plan.created_at).toLocaleDateString(language === 'tr' ? 'tr-TR' : 'en-GB')}</Text>
+      </View>
+      {plan.protected_areas?.length ? <View>
+        <Text style={s.protected}>{t('Korunan: {areas}', { areas: BODY_AREAS.filter(item => plan.protected_areas?.includes(item.id)).map(item => t(item.label)).join(', ') })}</Text>
+        <Text style={s.meta}>{t('Tıbbi değerlendirme değildir.')}</Text>
+      </View> : null}
+      {persistenceWarning === plan.id ? <FieldError message={t('Plan sunucuda kaydedildi ancak bu cihaz son plan bağlantısını saklayamadı. Bu sayfanın bağlantısını koru.')} /> : null}
+      <PlanWorkspace key={plan.id} view={state.value} time={time} seconds={seconds} />
+      {plan.ai_summary ? <Disclosure title={t('Plan özeti')}>
+        <Text style={s.body}>{plan.ai_summary}</Text>
+        {plan.personalization_reasons?.map(reason => <Text key={reason} style={s.body}>• {reason}</Text>)}
+        {plan.days.filter(day => day.reason).map(day => <Text key={day.day} style={s.body}>{t(WEEKDAYS.find(item => item.id === day.day)!.label)}: {day.reason}</Text>)}
+      </Disclosure> : null}
     </> : null}
-    <PrimaryButton variant="secondary" label={t('Profil özetine dön')} onPress={() => router.replace('/summary')} />
   </FitAgentScreen>;
 }
 
 const s = StyleSheet.create({
-  summary: { padding: 14, gap: 5 }, block: { gap: 14, alignItems: 'center', padding: 24 },
-  heading: { color: C.text, fontSize: 18, fontWeight: '800', lineHeight: 25 },
+  summaryTop: { gap: 2 }, block: { gap: 10, alignItems: 'center', padding: 20 },
+  heading: { color: C.text, fontSize: 20, fontWeight: '800', lineHeight: 27 },
   body: { color: C.textMuted, fontSize: 13, lineHeight: 21 },
-  source: { color: C.mintDark, fontSize: 13, fontWeight: '700' },
+  meta: { color: C.textMuted, fontSize: 12, lineHeight: 18 },
+  protected: { color: C.mintDark, fontSize: 14, fontWeight: '700', lineHeight: 21 },
 });

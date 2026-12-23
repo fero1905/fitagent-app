@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { FitAgentColors as C } from '@/constants/fitagent-theme';
 import { useLanguage } from '@/context/language-context';
 import { usePlan } from '@/context/plan-context';
 import { applyFeedback, currentWeek, shiftWeek, workoutErrorText } from '@/services/workout-service';
-import { WEEKDAYS } from '@/types/profile';
+import { BODY_AREAS, WEEKDAYS, type BodyArea } from '@/types/profile';
+import { toggleItem } from '@/utils/profile';
 import type { FeedbackInput, ScheduledWorkout, WorkoutFeedback, WorkoutProgress } from '@/types/workout-feedback';
 import { ProgressBar } from './progress-bar';
 import { Enter } from './motion';
@@ -16,14 +17,23 @@ export function WorkoutTracking({ planId, selectedDay, view = 'tracking' }: { pl
   const [saving, setSaving] = useState(false);
   const { t } = useLanguage();
   return <View style={s.section}>
-    <Text style={s.title} accessibilityRole="header">{t('Antrenman takibi')}</Text>
-    <Text style={s.body}>{t('Hafta pazartesi başlar. İçinde bulunduğun hafta UTC tarihine göre seçilir.')}</Text>
     <View style={s.navigation}>
-      <View style={s.navItem}><PrimaryButton variant="secondary" label={t('Önceki hafta')} disabled={saving} onPress={() => setWeek(value => shiftWeek(value, -1))} /></View>
-      <View style={s.navItem}><PrimaryButton variant="secondary" label={t('Sonraki hafta')} disabled={saving} onPress={() => setWeek(value => shiftWeek(value, 1))} /></View>
+      <WeekButton label={t('Önceki hafta')} symbol="‹" disabled={saving} onPress={() => setWeek(value => shiftWeek(value, -1))} />
+      <Text style={s.week}>{shortDate(week)} – {shortDate(shiftDays(week, 6))}</Text>
+      <WeekButton label={t('Sonraki hafta')} symbol="›" disabled={saving} onPress={() => setWeek(value => shiftWeek(value, 1))} />
     </View>
     <TrackingWeek key={`${planId}:${week}`} planId={planId} week={week} onSaving={setSaving} selectedDay={selectedDay} view={view} />
   </View>;
+}
+
+const shortDate = (date: string) => `${date.slice(8, 10)}.${date.slice(5, 7)}`;
+const shiftDays = (date: string, days: number) => new Date(Date.parse(`${date}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+
+function WeekButton({ label, symbol, disabled, onPress }: { label: string; symbol: string; disabled: boolean; onPress: () => void }) {
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled}
+    onPress={onPress} style={({ pressed }) => [s.weekButton, (pressed || disabled) && { opacity: 0.5 }]}>
+    <Text style={s.weekSymbol}>{symbol}</Text>
+  </Pressable>;
 }
 
 function TrackingWeek({ planId, week, onSaving, selectedDay, view }: { planId: string; week: string; onSaving: (value: boolean) => void; selectedDay?: string; view: 'tracking' | 'progress' | 'overview' }) {
@@ -45,41 +55,32 @@ function TrackingWeek({ planId, week, onSaving, selectedDay, view }: { planId: s
     setEditing(null);
   };
   return <>
-    <Text style={s.body}>{t('Hafta başlangıcı: {date}', { date: week })}</Text>
     {!progress && !error ? <><ActivityIndicator color={C.mintDark} /><Text style={s.body} accessibilityLiveRegion="polite">{t('İlerlemen yükleniyor…')}</Text></> : null}
     {error ? <Card><FieldError message={workoutErrorText(error)} /><PrimaryButton label={t('İlerlemeyi tekrar yükle')}
       onPress={() => { setError(null); setAttempt(value => value + 1); }} /></Card> : null}
     {progress ? <>
       <KeptPanel visible={view !== 'tracking'}><Card style={s.compact}>
-        <Text style={s.title}>{t('Haftalık ilerleme')}</Text>
         {progress.completion_rate !== null ? <ProgressBar value={progress.completion_rate} label={t('Haftalık ilerleme')} /> : null}
-        <View style={s.stats}>
-          <View style={s.stat}><Text style={s.strong}>{t('Planlanan: {count}', { count: progress.planned })}</Text></View>
-          <View style={s.stat}><Text style={s.strong}>{t('Tamamlanan: {completed} / {planned}', { completed: progress.completed, planned: progress.planned })}</Text></View>
-          <View style={s.stat}><Text style={s.body}>{t('Atlanan: {count}', { count: progress.skipped })}</Text></View>
-          <View style={s.stat}><Text style={s.body}>{t('İşaretlenmeyen: {count}', { count: progress.unmarked })}</Text></View>
-        </View>
         <Text accessibilityLiveRegion="polite" style={s.strong}>{progress.completion_rate === null ? t('Henüz veri yok')
-          : t('Tamamlanma: %{rate}', { rate: Math.round(progress.completion_rate * 100) })}</Text>
+          : t('Tamamlanan: {completed} / {planned}', { completed: progress.completed, planned: progress.planned })}</Text>
+        {progress.skipped ? <Text style={s.body}>{t('Atlanan: {count}', { count: progress.skipped })}</Text> : null}
       </Card></KeptPanel>
       <KeptPanel visible={view === 'tracking'}>
-      {editing !== null ? <Text style={s.body}>{t('Açık form kendi gününe bağlı kalır; takvim seçimi kayıt hedefini değiştirmez.')}</Text> : null}
       {selectedDay && !progress.workouts.some(workout => workout.day === selectedDay) && editing === null ?
         <Card style={s.compact}><Text style={s.body}>{t('Bu gün için bu haftada planlı antrenman yok.')}</Text></Card> : null}
       {progress.workouts.map(workout => <View key={workout.workout_id} style={{ display:
         (editing !== null ? editing === workout.workout_id : !selectedDay || selectedDay === workout.day) ? 'flex' : 'none' }}>
         <Card style={s.compact}>
-        <Text style={s.title}>{dayName(workout.day)} · {workout.workout_date}</Text>
+        <Text style={s.title}>{dayName(workout.day)} · {shortDate(workout.workout_date)}</Text>
         <Text style={s.strong}>{t(workout.feedback?.status === 'completed' ? 'Tamamlandı' : workout.feedback?.status === 'skipped' ? 'Atlandı' : 'Henüz işaretlenmedi')}</Text>
         {editing === workout.workout_id ? <FeedbackForm workout={workout} onSaved={saved} onSaving={onSaving} /> : <>
           {workout.feedback ? <FeedbackDetails feedback={workout.feedback} /> : null}
-          <PrimaryButton variant="secondary" label={t(workout.feedback ? 'Sonucu düzenle: {day}' : 'Sonuç gir: {day}', { day: dayName(workout.day) })}
+          <PrimaryButton variant="secondary" label={t(workout.feedback ? 'Düzenle' : 'Sonuç gir')}
             disabled={editing !== null} onPress={() => setEditing(workout.workout_id)} />
         </>}
       </Card></View>)}
       </KeptPanel>
       <KeptPanel visible={view === 'progress'}><Card style={s.compact}><Disclosure title={t('Antrenman geçmişi')}>
-        <Text style={s.body}>{t('Seçili planın bu hafta ve önceki sekiz haftadaki kayıtları.')}</Text>
         {progress.history.length === 0 ? <Text style={s.body}>{t('Bu tarih aralığında kayıt yok.')}</Text> : progress.history.map(feedback => <View key={feedback.workout_id} style={s.history}>
           <Text style={s.strong}>{feedback.workout_date} · {dayName(feedback.day)} · {t(feedback.status === 'completed' ? 'Tamamlandı' : 'Atlandı')}</Text>
           <FeedbackDetails feedback={feedback} />
@@ -95,6 +96,7 @@ function FeedbackDetails({ feedback }: { feedback: WorkoutFeedback }) {
     <Text style={s.strong}>{feedback.status === 'completed' ? '✓ ' : '− '}{t(feedback.status === 'completed' ? 'Tamamlandı' : 'Atlandı')}</Text>
     <Text style={s.body}>{feedback.difficulty === null ? t('Zorluk puanı girilmedi.') : t('Zorluk: {score} / 5', { score: feedback.difficulty })}</Text>
     <Text style={s.body}>{t(feedback.pain_reported ? 'Ağrı / rahatsızlık bildirildi.' : 'Ağrı / rahatsızlık bildirilmedi.')}</Text>
+    {feedback.pain_areas?.length ? <Text style={s.body}>{t('Ağrıyan bölge')}: {BODY_AREAS.filter(item => feedback.pain_areas?.includes(item.id)).map(item => t(item.label)).join(', ')}</Text> : null}
     {feedback.note ? <Text style={s.body}>{feedback.note}</Text> : null}
   </View></Enter>;
 }
@@ -107,6 +109,7 @@ function FeedbackForm({ workout, onSaved, onSaving }: {
   const [status, setStatus] = useState<FeedbackInput['status'] | null>(workout.feedback?.status ?? null);
   const [difficulty, setDifficulty] = useState<number | null>(workout.feedback?.difficulty ?? null);
   const [pain, setPain] = useState(workout.feedback?.pain_reported ?? false);
+  const [areas, setAreas] = useState<BodyArea[]>(workout.feedback?.pain_areas ?? []);
   const [note, setNote] = useState(workout.feedback?.note ?? '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -120,7 +123,7 @@ function FeedbackForm({ workout, onSaved, onSaving }: {
     busy.current = true;
     setSaving(true); onSaving(true); setError(null);
     try {
-      const feedback = await workouts.save(workout.workout_id, { status, difficulty, pain_reported: pain, note });
+      const feedback = await workouts.save(workout.workout_id, { status, difficulty, pain_reported: pain, note, pain_areas: pain ? areas : [] });
       if (active.current) onSaved(feedback);
     } catch (error) { if (active.current) setError(error); }
     finally {
@@ -134,14 +137,16 @@ function FeedbackForm({ workout, onSaved, onSaving }: {
       label={t(value === 'completed' ? 'Tamamlandı' : 'Atlandı')} selected={status === value}
       onPress={() => { if (!saving) { setStatus(value); setStatusError(false); } }} />)}</View>
     {statusError ? <FieldError message={t('Tamamlandı veya Atlandı seç.')} /> : null}
-    <Text style={s.strong}>{t('Zorluk puanı (isteğe bağlı)')}</Text>
-    <View style={s.choices}>{[1, 2, 3, 4, 5].map(score => <Chip key={score} label={`${score} / 5`} selected={difficulty === score}
-      onPress={() => { if (!saving) setDifficulty(score); }} />)}
-      <Chip label={t('Puan yok')} selected={difficulty === null} onPress={() => { if (!saving) setDifficulty(null); }} />
-    </View>
+    <Text style={s.strong}>{t('Zorluk')}</Text>
+    <View style={s.choices}>{[1, 2, 3, 4, 5].map(score => <Chip key={score} label={`${score}`} selected={difficulty === score}
+      onPress={() => { if (!saving) setDifficulty(value => value === score ? null : score); }} />)}</View>
     <Chip label={t('Ağrı / rahatsızlık bildir')} selected={pain} onPress={() => { if (!saving) setPain(value => !value); }} />
+    {pain ? <>
+      <Text style={s.strong}>{t('Neresi ağrıdı?')}</Text>
+      <View style={s.choices}>{BODY_AREAS.map(area => <Chip key={area.id} label={t(area.label)} selected={areas.includes(area.id)}
+        onPress={() => { if (!saving) setAreas(value => toggleItem(value, area.id)); }} />)}</View>
+    </> : null}
     <LabeledInput label={t('Antrenman notu')} multiline maxLength={500} value={note} editable={!saving} onChangeText={setNote} />
-    <Text style={s.body}>{t('Ağrı bildirimi yalnız kayıt olarak saklanır; planını otomatik değiştirmez.')}</Text>
     {error ? <FieldError message={workoutErrorText(error)} /> : null}
     {saving ? <ActivityIndicator color={C.mintDark} /> : null}
     <PrimaryButton label={t(saving ? 'Sonuç kaydediliyor…' : error ? 'Sonucu kaydetmeyi tekrar dene' : 'Sonucu kaydet')}
@@ -150,11 +155,10 @@ function FeedbackForm({ workout, onSaved, onSaving }: {
 }
 
 const s = StyleSheet.create({
-  section: { gap: 14 }, navigation: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  navItem: { flex: 1, minWidth: 115 },
+  section: { gap: 12 }, navigation: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  week: { color: C.text, fontSize: 15, fontWeight: '700' }, weekSymbol: { color: C.mint, fontSize: 22, lineHeight: 26 },
+  weekButton: { width: 44, height: 40, borderRadius: 12, borderWidth: 1, borderColor: C.border, alignItems: 'center', justifyContent: 'center' },
   compact: { padding: 16, gap: 12 },
-  stats: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  stat: { flexGrow: 1, flexBasis: '22%', minWidth: 112, backgroundColor: C.input, padding: 10, borderRadius: 12 },
   title: { color: C.text, fontSize: 18, fontWeight: '800' },
   body: { color: C.textMuted, lineHeight: 21, fontSize: 14 },
   strong: { color: C.mintDark, fontSize: 14, fontWeight: '700', lineHeight: 21 },

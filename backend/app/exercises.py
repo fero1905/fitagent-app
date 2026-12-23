@@ -49,6 +49,133 @@ class Exercise(BaseModel):
 
 
 CATALOG_ADAPTER = TypeAdapter(list[Exercise])
+
+# Conservative Turkish/English free-note interpretation. Hard filters are
+# deterministic. Raw note text is never sent to the model.
+# Stems include Turkish sound changes (omuz -> omzum, bilek -> bileğim).
+# Movement tags that load each body area. Used for both the profile checkboxes,
+# pain reported after a workout, and the free note.
+AREA_TAGS: dict[str, tuple[str, ...]] = {
+    "knee": ("squat", "lunge", "knee_flexion", "knee_extension", "jump", "step"),
+    "lower_back": ("hip_hinge", "rotation", "brace", "carry"),
+    "shoulder": ("push", "pull", "carry"),
+    "wrist": ("push", "pull", "carry"),
+    "ankle": ("squat", "lunge", "calf_raise", "jump", "step", "march", "balance"),
+    "neck": ("push", "pull", "carry", "brace", "rotation", "jump"),
+    "elbow": ("push", "pull", "carry"),
+    "hip": ("squat", "lunge", "hip_hinge", "hip_extension", "jump", "step", "march", "balance", "rotation"),
+}
+_NOTE_AREA_RULES = (
+    (r"\bdiz|knee", "knee"),
+    (r"\bbel(?!ki|ir|ge|l)|lower back|lumbar", "lower_back"),
+    (r"\bomuz|\bomz|shoulder", "shoulder"),
+    # "ayak bileği" is the ankle, not the wrist.
+    (r"(?<!ayak )\bbile[kğ]|\bel ve ayak bile|wrist", "wrist"),
+    (r"ayak ?bile[kğ]|ankle", "ankle"),
+    (r"\bboyun(?!ca)|\bboynu|\bneck", "neck"),  # "boyunca" means "throughout".
+    (r"\bdirse|elbow", "elbow"),
+    (r"kalça\w* (?:ağrı|sakat)|hip (?:pain|injur)", "hip"),
+)
+# Movements the user asks to leave out, independent of any body area.
+_NOTE_MOVEMENT_RULES = (
+    (r"z[ıi]plama|jump", ("jump",)),
+    (r"\bhamle|lunge", ("lunge",)),
+    (r"squat|çömel", ("squat",)),
+)
+# Conditions for which this demo must not write a plan at all.
+_NOTE_HEALTH_RULES = (
+    (r"kalp (?:rahatsız|hasta|kriz|yetmez|ameliyat|sorun|problem)|kalbim\w* (?:rahatsız|sorun|problem)|"
+     r"heart (?:disease|condition|attack|problem)", "heart"),
+    (r"tansiyon|blood pressure|hypertension", "blood_pressure"),
+    (r"hamile|gebeyim|pregnan", "pregnancy"),
+)
+TAG_ORDER = ("squat", "lunge", "hip_hinge", "hip_extension", "push", "pull",
+             "knee_flexion", "knee_extension", "calf_raise", "rotation",
+             "anti_rotation", "brace", "carry", "jump", "step", "march",
+             "stretch", "balance")
+_NEGATION = r"istemi|istemem|yapam|olmasın|kaçın|zorlan|\bavoid|\bno\b|\bwithout\b|don'?t|can'?t"
+
+
+def _normalize_note(note: str) -> str:
+    import re
+    import unicodedata
+    value = unicodedata.normalize("NFKC", note or "").casefold().replace("\u0307", "")
+    return re.sub(r"\s+", " ", value)
+
+
+def _clauses(note: str) -> list[str]:
+    import re
+    return [part for part in re.split(r"[.!?;,\n]| ama | fakat | but ", _normalize_note(note)) if part.strip()]
+
+
+def infer_note_preferences(note: str) -> dict[str, list[str]]:
+    """Extract allowlisted training preferences without forwarding raw free text."""
+    import re
+    groups: list[str] = []
+    types: list[str] = []
+    for clause in _clauses(note):
+        if re.search(_NEGATION, clause):
+            continue  # "I do not want leg work" is not a preference for legs.
+        if re.search(r"üst vücu|ust vucu|upper body|\bkol(?:um|u|lar\w*)?\b|biceps|triceps", clause):
+            groups.extend(("chest", "back", "shoulders", "biceps", "triceps"))
+        if re.search(r"alt vücu|alt vucu|lower body|\bbacak|\bbacağ|\bkalça|\bkalca", clause):
+            groups.extend(("quadriceps", "hamstrings", "glutes", "calves", "hips"))
+        if re.search(r"\bkarın|\bkarin|\bcore\b", clause):
+            groups.append("core")
+        if re.search(r"kardiyo|cardio|dayanıklılık|dayaniklilik", clause):
+            types.append("cardio")
+        if re.search(r"esneklik|mobilite|flexibility|stretch", clause):
+            types.append("mobility")
+        if re.search(r"kas gelişt|kas gelist|kuvvet|strength|hipertrofi", clause):
+            types.append("strength")
+    return {"preferred_muscle_groups": list(dict.fromkeys(groups)),
+            "preferred_exercise_types": list(dict.fromkeys(types))}
+
+
+def infer_note_areas(note: str) -> list[str]:
+    import re
+    normalized = _normalize_note(note)
+    return [area for pattern, area in _NOTE_AREA_RULES if re.search(pattern, normalized)]
+
+
+def infer_note_movement_tags(note: str) -> list[MovementTag]:
+    """Infer conservative catalog tags; this is not medical assessment or diagnosis."""
+    import re
+    normalized = _normalize_note(note)
+    found = {tag for area in infer_note_areas(note) for tag in AREA_TAGS[area]}
+    for pattern, tags in _NOTE_MOVEMENT_RULES:
+        if re.search(pattern, normalized):
+            found.update(tags)
+    return [tag for tag in TAG_ORDER if tag in found]
+
+
+def area_movement_tags(areas: list[str]) -> list[MovementTag]:
+    found = {tag for area in areas for tag in AREA_TAGS[area]}
+    return [tag for tag in TAG_ORDER if tag in found]
+
+
+def infer_note_health_conditions(note: str) -> list[str]:
+    import re
+    found = []
+    for clause in _clauses(note):
+        if re.search(r"\byok\b|\bdeğil|\bno\b|\bnot\b", clause):
+            continue
+        found.extend(name for pattern, name in _NOTE_HEALTH_RULES if re.search(pattern, clause))
+    return list(dict.fromkeys(found))
+
+
+def has_unrecognized_restriction(note: str) -> bool:
+    """True when the note reports pain or injury that no rule can turn into a filter."""
+    import re
+    for clause in _clauses(note):
+        if (re.search(r"sakat|ağrı|agri|ameliyat|fıtık|fıtığ|burk|kırık|kırıl|çatla|injur|\bpain|surgery|hurts?\b", clause)
+                and not re.search(r"\byok\b|\bno (?:pain|injur)", clause)
+                and not infer_note_movement_tags(clause)
+                and not infer_note_health_conditions(clause)):
+            return True
+    return False
+
+
 LEVEL_RANK = {"beginner": 0, "intermediate": 1, "advanced": 2}
 
 
@@ -86,8 +213,8 @@ def load_catalog(path: Path = CATALOG_PATH) -> tuple[Exercise, ...]:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
         catalog = CATALOG_ADAPTER.validate_python(raw)
-        if not 40 <= len(catalog) <= 60:
-            raise ValueError(f"Expected 40–60 exercises, got {len(catalog)}")
+        if not 40 <= len(catalog) <= 100:
+            raise ValueError(f"Expected 40–100 exercises, got {len(catalog)}")
         ids = [item.id for item in catalog]
         if len(ids) != len(set(ids)):
             raise ValueError("Exercise IDs must be unique")
@@ -120,7 +247,7 @@ def search_exercises(
     muscle_groups: list[MuscleGroup] | None = None,
     avoid_movement_tags: list[MovementTag] | None = None,
     goal: Goal | None = None,
-    limit: int = 20,
+    limit: int | None = 20,  # None: every eligible exercise (server-side planners).
 ) -> list[Exercise]:
     """Apply hard filters, then goal preference and stable ID tie-break.
 
@@ -130,7 +257,7 @@ def search_exercises(
     """
     SearchCriteria(location=location, level=level, equipment=equipment,
                    muscle_groups=muscle_groups, avoid_movement_tags=avoid_movement_tags,
-                   goal=goal, limit=limit)
+                   goal=goal, limit=50 if limit is None else limit)
     available = None if equipment is None else set(equipment) - {"none", "gym"}
     wanted_muscles = set(muscle_groups or ())
     avoided = set(avoid_movement_tags or ())

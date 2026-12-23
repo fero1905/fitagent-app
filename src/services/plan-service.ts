@@ -12,6 +12,8 @@ type SessionOwner = {
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
 const integer = (value: unknown, min = 0): value is number => Number.isSafeInteger(value) && (value as number) >= min;
 
+const optionalText = (value: unknown) => value === undefined || value === null || typeof value === 'string';
+
 function readChanges(value: unknown): PlanChange[] {
   if (!Array.isArray(value) || !value.every(item => record(item) && typeof item.day === 'string' &&
       typeof item.field === 'string' && ['before', 'after'].every(key => item[key] === null ||
@@ -26,10 +28,19 @@ export function readWorkoutPlan(value: unknown): WorkoutPlan {
       !GOALS.some(goal => goal.id === value.goal) || !['rule_based', 'llm_agent'].includes(String(value.generated_by)) ||
       !Array.isArray(value.avoid_movement_tags) || !value.avoid_movement_tags.every(x => typeof x === 'string') ||
       !Array.isArray(value.days) || value.days.length === 0 || value.days.length > 7) throw new ApiError('invalid_response');
+  if (value.protected_areas !== undefined &&
+      !(Array.isArray(value.protected_areas) && value.protected_areas.every(x => typeof x === 'string'))) {
+    throw new ApiError('invalid_response');
+  }
+  if (!optionalText(value.ai_summary) || (value.personalization_reasons !== undefined &&
+      !(Array.isArray(value.personalization_reasons) && value.personalization_reasons.every(x => typeof x === 'string')))) {
+    throw new ApiError('invalid_response');
+  }
   const days = new Set();
   for (const day of value.days) {
     if (!record(day) || !WEEKDAYS.some(item => item.id === day.day) || days.has(day.day) ||
         !integer(day.warmup_seconds) || !integer(day.cooldown_seconds) || !integer(day.estimated_total_seconds, 1) ||
+        !optionalText(day.focus) || !optionalText(day.reason) ||
         !Array.isArray(day.exercises) || day.exercises.length === 0 || day.exercises.length > 100) throw new ApiError('invalid_response');
     days.add(day.day);
     for (const [index, exercise] of day.exercises.entries()) {
@@ -164,6 +175,13 @@ export function planErrorText(error: unknown): string {
     case 'groq_not_configured': return 'AI bağlantısı sunucuda ayarlanmamış. Kural tabanlı planı seçebilir veya demo sorumlusuna bildirebilirsin.';
     case 'groq_auth_failed': return 'AI bağlantısı şu anda kullanılamıyor. Demo sorumlusuna bildir.';
     case 'groq_rate_limited': return 'AI kullanım sınırına ulaşıldı. Daha sonra tekrar dene.';
+    case 'groq_daily_limit': return 'Günlük AI kullanım sınırı doldu. Yarın tekrar dene veya kural tabanlı planı seç.';
+    case 'groq_request_too_large': return 'İstek AI modelinin sınırını aşıyor. Demo sorumlusuna bildir.';
+    case 'groq_model_unavailable': return 'Ayarlanan AI modeli kullanılamıyor. Demo sorumlusuna bildir.';
+    case 'groq_timeout': return 'AI yanıtı zaman aşımına uğradı. Tekrar dene.';
+    case 'agent_attempt_limit': return 'AI geçerli bir plan oluşturamadı. Tekrar dene veya kural tabanlı planı seç.';
+    case 'unrecognized_restriction': return 'Notundaki ağrı veya sakatlık ifadesi otomatik uygulanamadı. Profilindeki sağlık sorularından bölgeni seç ve ifadeyi nottan çıkar.';
+    case 'medical_clearance_required': return 'Bu durumda uygulama plan oluşturmaz. Egzersize başlamadan önce doktoruna danış.';
     case 'configuration': return 'Sunucu bağlantısı ayarlanmamış. Demo sorumlusuna bildir.';
     case 'insufficient_exercises': return 'Tercihlerinle eşleşen yeterli egzersiz yok. Profilini gözden geçir.';
     case 'profile_changed': return 'Profilin bu plandan sonra değişmiş. Kayıtlı profilinle yeni plan oluştur.';

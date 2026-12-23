@@ -1,9 +1,9 @@
 """Additive version metadata; plan bodies and their workout records stay immutable."""
 
 from sqlalchemy import select
-from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
+from .database import insert_for
 from .models import PlanState, PlanVersion, WorkoutPlanRecord
 from .schemas import ProfileInput
 from .workout_agent import planning_context
@@ -15,7 +15,7 @@ def bootstrap_plan_states(db: Session) -> None:
         if row.session_hash in seen:
             continue
         seen.add(row.session_hash)
-        db.execute(insert(PlanState).values(session_hash=row.session_hash, active_plan_id=row.id,
+        db.execute(insert_for(db, PlanState).values(session_hash=row.session_hash, active_plan_id=row.id,
                                             feedback_version=0).on_conflict_do_nothing())
 
 
@@ -24,7 +24,7 @@ def ensure_plan_state(db: Session, owner: str) -> PlanState:
     if state is None:
         latest = db.scalar(select(WorkoutPlanRecord).where(WorkoutPlanRecord.session_hash == owner)
                            .order_by(WorkoutPlanRecord.created_at.desc(), WorkoutPlanRecord.id).limit(1))
-        db.execute(insert(PlanState).values(session_hash=owner, active_plan_id=latest.id if latest else None,
+        db.execute(insert_for(db, PlanState).values(session_hash=owner, active_plan_id=latest.id if latest else None,
                                             feedback_version=0).on_conflict_do_nothing())
         state = db.get(PlanState, owner)
     return state

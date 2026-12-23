@@ -27,7 +27,8 @@ def payload():
     return dict(name="Demo Kullanıcı", birthDate="1990-04-15", heightCm=175.5,
                 weightKg=72.5, goal="general_fitness", additionalGoals=["endurance"],
                 level="beginner", days=["mon", "wed"], durationMinutes=30,
-                location="home", equipment=["none"], notes="Synthetic demo note.")
+                location="home", equipment=["none"], notes="Synthetic demo note.",
+                injuryAreas=[], healthConditions=[])
 
 
 def session(client):

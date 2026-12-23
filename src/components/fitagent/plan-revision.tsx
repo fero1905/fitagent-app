@@ -60,7 +60,6 @@ export function PlanRevision({ planId }: { planId: string }) {
   const open = (id: string) => router.push({ pathname: '/plan', params: { id } });
   return <Card>
     <Text style={{ fontSize: 20, fontWeight: '800', color: C.text }}>{t('Plan değerlendirmesi')}</Text>
-    <Text style={{ color: C.textMuted, lineHeight: 21 }}>{t('Son 28 günün yapılandırılmış sonuçları değerlendirilir. Kaydetmek değerlendirmeyi otomatik başlatmaz.')}</Text>
     {error ? <FieldError message={planErrorText(error)} /> : null}
     {loading ? <ActivityIndicator color={C.mintDark} /> : null}
     {info?.is_active ? <PrimaryButton label={t(loading ? 'Planın değerlendiriliyor…' : 'Planımı Değerlendir')} disabled={loading}
@@ -69,17 +68,17 @@ export function PlanRevision({ planId }: { planId: string }) {
       <Text accessibilityLiveRegion="polite" style={{ color: C.mintDark, fontWeight: '700' }}>{t(result.decision === 'keep' ? 'Planın değişmedi.' : 'Yeni plan sürümü oluşturuldu.')}</Text>
       {result.decision === 'keep' ? <Text style={{ color: C.textMuted }}>{t(reasons[result.reason_code] ?? 'Mevcut plan korundu.')}</Text> : <>
         <ChangeList changes={result.changes} />
-        <PrimaryButton icon="arrow" label={t('Yeni planı aç')} onPress={() => open(result.plan.id)} />
+        <PrimaryButton label={t('Yeni planı aç')} onPress={() => open(result.plan.id)} />
         {!referenceSaved ? <FieldError message={t('Plan sunucuda kaydedildi ancak bu cihaz son plan bağlantısını saklayamadı. Bu sayfanın bağlantısını koru.')} /> : null}
       </>}
     </> : null}
     {info && !info.is_active ? <>
       <Text style={{ color: C.textMuted }}>{t('Önceki bir plan sürümünü görüntülüyorsun. Kayıtları korunur.')}</Text>
-      {info.active_plan_id && !result ? <PrimaryButton icon="arrow" label={t('Etkin planı aç')} onPress={() => open(info.active_plan_id!)} /> : null}
+      {info.active_plan_id && !result ? <PrimaryButton label={t('Etkin planı aç')} onPress={() => open(info.active_plan_id!)} /> : null}
     </> : null}
     {info?.previous_plan_id ? <>
       <ChangeList changes={info.changes} />
-      <PrimaryButton icon="arrow" variant="secondary" label={t('Önceki planı görüntüle')} onPress={() => open(info.previous_plan_id!)} />
+      <PrimaryButton variant="secondary" label={t('Önceki planı görüntüle')} onPress={() => open(info.previous_plan_id!)} />
     </> : null}
   </Card>;
 }

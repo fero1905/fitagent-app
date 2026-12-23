@@ -170,3 +170,18 @@ test('plan labels and error messages have English translations', () => {
     assert.notEqual(translate('en', text), text);
   }
 });
+
+
+test('rate limit keeps Retry-After, and new plan text fields are validated', async () => {
+  const api = new ApiClient(saved.baseUrl, 1000, async () => new Response(
+    JSON.stringify({ error: { code: 'groq_rate_limited', fields: [] } }), { status: 429, headers: { 'Retry-After': '12' } }));
+  await assert.rejects(api.request('/plans/generate', 'POST'), error => error.retryAfterSeconds === 12);
+  const rich = { ...plan, ai_summary: 'Özet', personalization_reasons: ['Neden'],
+    days: [{ ...plan.days[0], focus: 'Üst vücut', reason: null }] };
+  assert.equal(readWorkoutPlan(rich).ai_summary, 'Özet');
+  assert.throws(() => readWorkoutPlan({ ...rich, personalization_reasons: [1] }), code('invalid_response'));
+  for (const name of ['groq_daily_limit', 'unrecognized_restriction', 'agent_attempt_limit']) {
+    const text = planErrorText(new ApiError(name, 422));
+    assert.notEqual(translate('en', text), text);
+  }
+});

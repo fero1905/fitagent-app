@@ -1,10 +1,11 @@
-import type { Weekday } from './profile';
+import type { BodyArea, Weekday } from './profile';
 
 export type FeedbackInput = {
   status: 'completed' | 'skipped';
   difficulty: number | null;
   pain_reported: boolean;
   note: string;
+  pain_areas?: BodyArea[];
 };
 export type WorkoutFeedback = FeedbackInput & {
   workout_id: string;

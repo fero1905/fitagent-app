@@ -14,6 +14,12 @@ from backend.tests.test_agent import (FakeGroq, assert_no_plans, client, headers
                                       install, latest_result, tool)
 
 
+@pytest.fixture(autouse=True)
+def tool_loop(monkeypatch):
+    """Draft protocol of the multi-step tool loop, which plan revision still uses."""
+    monkeypatch.setattr("backend.app.plan_routes.generate_weekly_plan", workout_agent.generate_agent_plan)
+
+
 def assert_tool_pairs(messages):
     pending = []
     seen = set()

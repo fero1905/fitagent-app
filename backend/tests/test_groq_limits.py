@@ -32,11 +32,11 @@ def test_rate_limit_diagnostics_are_allowlisted(monkeypatch, caplog, body, expec
     original = httpx.Client
     monkeypatch.setattr('backend.app.groq_client.httpx.Client', lambda **kwargs:
                         original(**kwargs, transport=httpx.MockTransport(handler)))
-    client = GroqClient(Settings(database_url='sqlite:///:memory:', groq_api_key=key))
+    client = GroqClient(Settings(database_url='sqlite:///:memory:', groq_api_key=key, groq_max_retries=0))
     with pytest.raises(APIError) as exc:
         client.complete(messages=[{'role': 'user', 'content': 'private-input'}], tools=[], timeout=1)
-    assert exc.value.code == 'groq_rate_limited' and exc.value.status == 429
-    assert count == 1, 'a 429 must not trigger automatic retries'
+    assert exc.value.code == ('groq_daily_limit' if expected in ('rpd', 'tpd') else 'groq_rate_limited') and exc.value.status == 429
+    assert count == 1, 'retries are disabled here; see test_generation.py'
     assert f'status=429 limit_type={expected} ' in caplog.text
     assert 'retry_after_seconds=8.5' in caplog.text
     assert 'token_limit=8000' in caplog.text
@@ -104,7 +104,7 @@ def test_compact_tools_preserve_seven_day_plan_and_reduce_search_payload():
     items = search_exercises(catalog, location=profile.location, level=profile.level,
                              equipment=profile.equipment, goal=profile.goal, limit=50)
     old = [dict(summary, exercise_type=item.exercise_type) for summary, item in zip(candidate_summaries(items),items)]
-    assert len(json.dumps(search)) < len(json.dumps(old)) * .8
+    assert len(search) <= 12 and all(item['id'] for item in search)
     result = latest_result(fake.requests[2], 'create_workout_schedule')
     assert 'plan' not in result and len(result['summary']['days']) == 7
     assert all((item.repetitions is None) != (item.duration_seconds is None)

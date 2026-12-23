@@ -33,7 +33,8 @@ def create_app(settings: Settings | None = None, catalog_path=None):
     app.state.settings = settings
     app.add_middleware(CORSMiddleware, allow_origins=list(settings.cors_origins),
                        allow_credentials=False, allow_methods=["GET", "POST", "PUT", "DELETE"],
-                       allow_headers=["Authorization", "Content-Type"])
+                       allow_headers=["Authorization", "Content-Type"],
+                       expose_headers=["Retry-After"])
 
     @app.middleware("http")
     async def private_responses(request, call_next):

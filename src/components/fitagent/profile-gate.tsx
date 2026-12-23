@@ -19,8 +19,7 @@ export function ProfileGate({ children }: { children: ReactNode }) {
       <FieldError message={apiErrorText(loadError)} />
       <PrimaryButton label={t('Tekrar dene')} onPress={() => { void reloadProfile(); }} />
       {loadError instanceof ApiError && (loadError.status === 401 || loadError.code === 'session_server_changed') ? <>
-        <Text style={{ color: FitAgentColors.textMuted }}>{t('Yeni oturum eski profile erişimi geri getirmez.')}</Text>
-        <PrimaryButton variant="secondary" label={t('Yeni anonim oturumla devam et')} onPress={() => { void startNewSession(); }} />
+        <PrimaryButton variant="secondary" label={t('Yeni profille devam et')} onPress={() => { void startNewSession(); }} />
       </> : null}
     </>}
   </FitAgentScreen>;

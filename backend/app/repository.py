@@ -1,8 +1,8 @@
 from datetime import timezone
 
-from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
+from .database import insert_for
 from .auth import utc_now
 from .models import Profile
 from .schemas import ProfileInput, ProfileResponse
@@ -14,7 +14,7 @@ def find_profile(db: Session, owner: str):
 
 def save_profile(db: Session, owner: str, payload: ProfileInput):
     data, now = payload.model_dump(mode="json", by_alias=True), utc_now()
-    statement = insert(Profile).values(session_hash=owner, payload=data, updated_at=now)
+    statement = insert_for(db, Profile).values(session_hash=owner, payload=data, updated_at=now)
     db.execute(statement.on_conflict_do_update(
         index_elements=[Profile.session_hash], set_={"payload": data, "updated_at": now}
     ))
